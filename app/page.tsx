@@ -1,0 +1,474 @@
+"use client";
+import { useEffect, useState } from "react";
+import { createClient } from "@supabase/supabase-js";
+import {
+  Inbox,
+  Bookmark,
+  BookOpen,
+  Coins,
+  LogOut,
+  RefreshCw,
+  Search,
+  ArrowUpRight,
+  Check,
+  ChevronDown,
+  Users,
+  Undo2,
+  X,
+  BookCheck,
+  Eye,
+  LibraryBig,
+} from "lucide-react";
+import { Button } from "../components/ui/button";
+import {
+  type Book,
+  type Stage,
+  change,
+  savings,
+  money,
+  link,
+} from "../lib/model";
+import { sample } from "../lib/demo";
+const endpoint = process.env.NEXT_PUBLIC_SUPABASE_URL,
+  key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+const demo = process.env.NODE_ENV === "development" && !endpoint && !key;
+const client =
+  endpoint && key
+    ? createClient(endpoint, key, { auth: { flowType: "pkce" } })
+    : null;
+const nav = ["Requests", "Watchlist", "Bookshelf", "Savings"];
+const icons = [Inbox, Bookmark, BookOpen, Coins];
+const labels = {
+  available: "Available now",
+  missing: "No exact match",
+  waitlist: "Waitlist",
+  unknown: "Check library",
+  incompatible: "Kindle unconfirmed",
+};
+const stages = {
+  pending: "Pending",
+  approved: "Approved",
+  borrowed: "Reading",
+  finished: "Finished",
+  watch: "Watching",
+  declined: "Declined",
+};
+const date = (s: string) =>
+  new Date(s).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+const cache = "bookbridge-sample-1";
+function Brand() {
+  return (
+    <div className="brand">
+      <img src="/bridge.svg" alt="" width="38" />
+      BookBridge
+    </div>
+  );
+}
+function Cover({ b }: { b: Book }) {
+  const [failed, set] = useState(false);
+  if (b.cover && !failed)
+    return (
+      <img className="cover" src={b.cover} onError={() => set(true)} alt="" />
+    );
+  const n = Number(b.id.slice(-1)) || 0;
+  return (
+    <div className={"cover art c" + (n % 4)} aria-hidden>
+      <small>✦</small>
+      {b.title.slice(0, 45)}
+      <svg viewBox="0 0 100 62">
+        <circle cx="66" cy="21" r="15" fill="#ffdf9e" />
+        <path d="M0 48L31 13 54 38 68 30 100 54V62H0" fill="#ffffff77" />
+        <path d="M0 41Q25 30 48 45T100 36V65H0" fill="#102d43aa" />
+        <path d="M0 61Q35 40 72 51L100 58V65H0" fill="#0b302f" />
+      </svg>
+    </div>
+  );
+}
+async function api(update?: object) {
+  const session = (await client!.auth.getSession()).data.session;
+  if (!session) throw Error("Please sign in again.");
+  const res = await fetch("/api/books", {
+    method: update ? "PATCH" : "GET",
+    headers: {
+      authorization: "Bearer " + session.access_token,
+      "Content-Type": "application/json",
+    },
+    body: update ? JSON.stringify(update) : undefined,
+    cache: "no-store",
+  });
+  if (!res.ok)
+    throw Error(
+      res.status === 403
+        ? "This Google account does not have family access."
+        : res.status === 409
+          ? "This book changed. Refresh before trying again."
+          : "Could not reach the family library. Try refreshing.",
+    );
+  return res.json();
+}
+export default function Home() {
+  const [books, set] = useState<Book[]>([]),
+    [tab, go] = useState(0),
+    [user, login] = useState(""),
+    [err, error] = useState(""),
+    [busy, wait] = useState(false);
+  const [child, pick] = useState(""),
+    [q, search] = useState(""),
+    [closed, archive] = useState(false),
+    [message, note] = useState("");
+  async function refresh() {
+    wait(true);
+    error("");
+    try {
+      set(
+        demo
+          ? JSON.parse(localStorage.getItem(cache) || "null") || sample()
+          : await api(),
+      );
+    } catch (e) {
+      error((e as Error).message);
+    } finally {
+      wait(false);
+    }
+  }
+  useEffect(() => {
+    if (demo) {
+      login("Demo");
+      void refresh();
+      return;
+    }
+    if (!client) return;
+    const { data } = client.auth.onAuthStateChange((event, s) => {
+      if (!s) {
+        set([]);
+        login("");
+        return;
+      }
+      if (event === "SIGNED_IN" || event === "INITIAL_SESSION") {
+        login(s.user.email || "Parent");
+        setTimeout(refresh, 0);
+      }
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+  function navigate(n: number) {
+    go(n);
+    search("");
+    archive(false);
+    note("");
+  }
+  async function move(b: Book, stage: Stage) {
+    wait(true);
+    error("");
+    try {
+      const updated = demo
+        ? { ...b, ...change(b, stage, new Date().toISOString()) }
+        : await api({ id: b.id, stage, revision: b.revision });
+      const all = books.map((x) => (x.id === b.id ? updated : x));
+      if (demo) localStorage.setItem(cache, JSON.stringify(all));
+      set(all);
+      note(
+        b.title +
+          " · " +
+          stages[stage] +
+          (stage === "approved" ? " — finish checkout with the library." : ""),
+      );
+    } catch (e) {
+      error((e as Error).message);
+    } finally {
+      wait(false);
+    }
+  }
+  if (!user)
+    return (
+      <main className="login">
+        <Brand />
+        <h1>Family library</h1>
+        <p>
+          {client
+            ? "Sign in with a parent account to review requests."
+            : demo
+              ? "Loading sample books…"
+              : "Connect Supabase to open your private library."}
+        </p>
+        {client && (
+          <Button
+            onClick={async () => {
+              const { error: e } = await client.auth.signInWithOAuth({
+                provider: "google",
+                options: { redirectTo: location.origin + "/" },
+              });
+              if (e) error(e.message);
+            }}
+          >
+            Continue with Google
+          </Button>
+        )}
+        {err}
+      </main>
+    );
+  const children = Array.from(new Set(books.map((b) => b.child)));
+  const family = books.filter((b) => !child || child === b.child);
+  const queue = family.filter((b) => ["pending", "approved"].includes(b.stage));
+  const groups = [
+    closed ? family.filter((b) => b.stage === "declined") : queue,
+    family.filter((b) => b.stage === "watch"),
+    family.filter((b) => b.loan),
+    family.filter((b) => b.loan),
+  ];
+  const list = groups[tab].filter((b) =>
+    (b.title + " " + b.author).toLowerCase().includes(q.trim().toLowerCase()),
+  );
+  const subtitles = [
+    queue.filter((b) => b.availability === "available").length +
+      " available now · " +
+      queue.filter((b) => b.stage === "pending").length +
+      " awaiting review",
+    "Watched titles are checked daily when sync is enabled.",
+    "Keep track of current loans and finished books.",
+    "Estimated Amazon value of confirmed library loans, counted once per title and author.",
+  ];
+  return (
+    <>
+      <header>
+        <div className="wrap bar">
+          <Brand />
+          <nav>
+            {nav.map((name, n) => {
+              const Icon = icons[n];
+              return (
+                <button
+                  key={name}
+                  aria-current={tab === n ? "page" : undefined}
+                  onClick={() => navigate(n)}
+                >
+                  <Icon size={18} />
+                  {name}
+                </button>
+              );
+            })}
+          </nav>
+          <div className="tools">
+            {demo ? (
+              <button
+                onClick={() => {
+                  localStorage.removeItem(cache);
+                  pick("");
+                  navigate(0);
+                  void refresh();
+                }}
+              >
+                Reset demo
+              </button>
+            ) : (
+              <button
+                title="Sign out"
+                aria-label="Sign out"
+                onClick={() => client?.auth.signOut()}
+              >
+                <LogOut size={18} />
+              </button>
+            )}
+            <span title={user}>{user[0].toUpperCase()}</span>
+          </div>
+        </div>
+      </header>
+      <main className="wrap">
+        <section className="hero">
+          <div>
+            <div className="eyebrow">
+              {demo ? "Demo library" : "Family library"} &nbsp; / &nbsp;
+              Tennessee READS
+            </div>
+            <h1 className={tab === 3 ? "long" : ""}>
+              {tab === 3 ? money(savings(family)) + " in books" : nav[tab]}
+            </h1>
+            <p>{subtitles[tab]}</p>
+          </div>
+          <img src="/shelf.svg" alt="" />
+        </section>
+        <div className="controls">
+          <label className="field grow">
+            <Search size={18} />
+            <input
+              aria-label="Find books"
+              type="search"
+              value={q}
+              onChange={(e) => search(e.target.value)}
+              placeholder="Title or author"
+            />
+          </label>
+          <label className="field">
+            <Users size={17} />
+            <select
+              aria-label="Reader"
+              value={child}
+              onChange={(e) => pick(e.target.value)}
+            >
+              <option value="">All readers</option>
+              {children.map((c) => (
+                <option key={c}>{c}</option>
+              ))}
+            </select>
+            <ChevronDown size={15} />
+          </label>
+          <Button
+            variant="outline"
+            aria-label="Refresh"
+            onClick={refresh}
+            disabled={busy}
+          >
+            <RefreshCw size={17} className={busy ? "animate-spin" : ""} />
+          </Button>
+        </div>
+        <div className="row">
+          <strong>
+            {tab === 0
+              ? closed
+                ? "Declined"
+                : "Open requests"
+              : ["", "Watching", "Reading & finished", "Confirmed loans"][
+                  tab
+                ]}{" "}
+            <b>{list.length}</b>
+          </strong>
+          {tab === 0 && (
+            <button
+              onClick={() => {
+                archive(!closed);
+                note("");
+              }}
+            >
+              {closed ? "View open requests" : "View declined"}
+            </button>
+          )}
+        </div>
+        {err && <p role="alert">{err}</p>}
+        {message && (
+          <p className="notice" role="status">
+            {message}
+            <button aria-label="Dismiss" onClick={() => note("")}>
+              <X size={16} />
+            </button>
+          </p>
+        )}
+        {!list.length && !err && (
+          <div className="empty">
+            <LibraryBig />
+            {busy
+              ? "Loading…"
+              : q
+                ? "No matching books"
+                : !books.length
+                  ? "New Kindle requests will appear here after sync."
+                  : "No books here yet."}
+          </div>
+        )}
+        <div className="cards">
+          {list.map((b) => {
+            function action(
+              stage: Stage,
+              text: string,
+              Icon = Check,
+              primary = false,
+            ) {
+              return (
+                <Button
+                  disabled={busy}
+                  variant={primary ? "default" : "outline"}
+                  onClick={() => move(b, stage)}
+                >
+                  <Icon size={15} />
+                  {text}
+                </Button>
+              );
+            }
+            return (
+              <article key={b.id}>
+                <div className="row">
+                  <span className="reader">
+                    <i>{b.child[0]}</i>
+                    {b.child}
+                  </span>
+                  <span>
+                    {b.loan ? "Borrowed " : "Requested "}
+                    {date(b.loan || b.requested)}
+                  </span>
+                </div>
+                <div className="book">
+                  <Cover b={b} />
+                  <div>
+                    <small className={b.loan ? "borrowed" : b.availability}>
+                      {b.loan ? stages[b.stage] : labels[b.availability]}
+                    </small>
+                    <h2>{b.title}</h2>
+                    <p>{b.author}</p>
+                    <p className="price">{money(b.cents)} on Amazon</p>
+                  </div>
+                </div>
+                {!b.loan && (
+                  <div className="row detail">
+                    <span>
+                      {stages[b.stage]} · Last check {date(b.checked)}
+                    </span>
+                    {!demo && (
+                      <a target="_blank" rel="noreferrer" href={link(b)}>
+                        {b.media ? "View ebook" : "Search READS"}{" "}
+                        <ArrowUpRight size={15} />
+                      </a>
+                    )}
+                  </div>
+                )}
+                {tab !== 3 && (
+                  <footer>
+                    {b.stage === "pending" && (
+                      <>
+                        {action("approved", "Approve", Check, true)}
+                        {action("watch", "Watch", Eye)}
+                        {action("declined", "Decline", X)}
+                      </>
+                    )}
+                    {b.stage === "approved" && (
+                      <>
+                        {action("borrowed", "Mark borrowed", BookCheck, true)}
+                        {action("pending", "Undo approval", Undo2)}
+                      </>
+                    )}
+                    {b.stage === "watch" && (
+                      <>
+                        {action("approved", "Approve", Check, true)}
+                        {action("pending", "Stop watching", Undo2)}
+                      </>
+                    )}
+                    {closed && action("pending", "Restore request", Undo2)}
+                    {b.stage === "borrowed" && (
+                      <>
+                        {action("finished", "Mark finished", Check, true)}
+                        {action("approved", "Undo loan", Undo2)}
+                      </>
+                    )}
+                    {b.stage === "finished" &&
+                      action("borrowed", "Return to reading", BookOpen)}
+                  </footer>
+                )}
+              </article>
+            );
+          })}
+        </div>
+        <p className="fine">
+          {demo ? "Sample data stays in this browser. " : ""}Approvals are
+          family records only. Borrow through Tennessee READS, then share via
+          the{" "}
+          <a
+            href="https://parents.amazon.com/"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Amazon Parent Dashboard
+          </a>
+          .
+        </p>
+      </main>
+    </>
+  );
+}
