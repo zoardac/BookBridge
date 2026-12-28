@@ -52,7 +52,8 @@ export type Book = Omit<z.infer<typeof incoming>, "source"> & {
   loan: string | null;
   shared_at?: string | null;
 };
-export const parentURL = "https://parents.amazon.com/";
+export const parentURL =
+  "https://parents.amazon.com/settings/add-content?isChildSelected=false";
 export function needsSharing(b: Book) {
   return b.stage === "borrowed" && !b.shared_at;
 }

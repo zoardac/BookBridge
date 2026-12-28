@@ -495,9 +495,9 @@ export default function Home() {
                     ) : (
                       <>
                         <p>
-                          In Amazon Parent Dashboard, open <b>Content</b>, find
-                          the title and enable it for {b.child}. Confirm below
-                          after sharing.
+                          On Amazon’s Add Content page, find this title and
+                          enable it for <b>{b.child}</b>. Confirm below after
+                          sharing.
                         </p>
                         <div>
                           <button
@@ -519,7 +519,7 @@ export default function Home() {
                               target="_blank"
                               rel="noreferrer"
                             >
-                              Open Amazon ↗
+                              Open Add Content ↗
                             </a>
                           )}
                         </div>
@@ -545,7 +545,7 @@ export default function Home() {
                       <>
                         {action(
                           "borrowed",
-                          "Borrowed · open Amazon",
+                          "Borrowed · add content",
                           ArrowUpRight,
                           true,
                           parentURL,
@@ -598,13 +598,9 @@ export default function Home() {
         <p className="fine">
           {demo ? "Sample data stays in this browser. " : ""}Approval opens
           available titles in Tennessee READS. You confirm borrowing at the
-          library and sharing via the{" "}
-          <a
-            href="https://parents.amazon.com/"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Amazon Parent Dashboard
+          library and sharing on{" "}
+          <a href={parentURL} target="_blank" rel="noreferrer">
+            Amazon’s Add Content page
           </a>
           .
         </p>
