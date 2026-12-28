@@ -1,6 +1,14 @@
 # BookBridge
 
-A private, single-household dashboard for Amazon Kids requests and Tennessee READS. Approvals record a family decision. A parent still opens the listing, checks age suitability and format, borrows the ebook, selects Read with Kindle, claims the loan on Amazon and shares it in the [Parent Dashboard](https://parents.amazon.com/). Declining in BookBridge only archives the request here. Amazon purchase requests remain separate.
+A private, single-household dashboard for Amazon Kids requests and Tennessee READS. Approvals record a family decision. A parent checks age suitability and format, borrows the ebook, selects Read with Kindle, claims the loan on Amazon and shares it in the [Parent Dashboard](https://parents.amazon.com/). Declining in BookBridge only archives the request here. Amazon purchase requests remain separate.
+
+## Upgrade from the initial release
+
+Before deploying this version run the single statement in `supabase/checkout.sql` in your existing Supabase project. It adds a nullable timestamp without modifying existing rows. Keep your current Apps Script and settings. If you revert the code, leave the column in place.
+
+Available matches open Tennessee READS after approval is saved. If the browser blocks new tabs, use Back to return. For waitlisted or unconfirmed titles, open the listing separately and use Watch to monitor availability. Keep the Amazon purchase request separate. A checkout, hold and purchase are different actions.
+
+Borrowed books appear in both Requests and Bookshelf until a parent confirms sharing. Older active loans start unconfirmed. Mark shared records a parent confirmation only, not a delivery receipt from the Kindle. Use Undo sharing to correct a mistake. Neither undo action changes Amazon or library records. Refresh before acting on another parent's changes.
 
 ## Try the interface first
 
@@ -30,7 +38,7 @@ Only the two NEXT_PUBLIC values belong in browser code. Mark server secrets sens
 1. Keep KindleRequests v3.2 and its checkRequests trigger unchanged. Add a script file named BookBridge in the **same private Apps Script project**. Paste `integration/BookBridge.gs` into that file. It uses the existing v3.2 parser, lookup and artwork helpers. Do not paste v3.2 a second time.
 2. Under Project Settings → Script Properties, add BOOKBRIDGE_URL (production HTTPS origin, no trailing slash or path) and SYNC_SECRET (same random value as Vercel). Never put the Supabase secret key in Apps Script. Keep project editor access private.
 3. Run `installBookBridge` once from the Gmail account that owns the existing automation. This tests the connection, creates two separate triggers and immediately imports matching messages from the previous seven days. It does not resend the original notifications. If v3.2 is installed but checkRequests is missing, install that email trigger separately.
-4. Refresh the dashboard. Compare titles and readers with Gmail. Use Watch to enable daily rechecks for a title. When a watched item changes to available the script emails its owner. Use Approve to record permission. After actual checkout, Mark borrowed moves it to Bookshelf. Mark finished keeps its history. Undo loan removes the associated estimate. Savings counts the Amazon price on confirmed loans once per title/author in the selected view. This is an estimate, not confirmed money saved.
+4. Refresh the dashboard. Compare titles and readers with Gmail. Use Watch to enable daily rechecks for a title. When a watched item changes to available the script emails its owner. Use Approve & open for an available Kindle title. After actual checkout and the Kindle claim, Borrowed · open Amazon records the loan and opens the Parent Dashboard. Mark shared after enabling the book for the correct child. Mark finished keeps its history. Undo loan removes the associated estimate. Savings counts the Amazon price on confirmed loans once per title/author in the selected view. This is an estimate, not confirmed money saved.
 5. Run `syncBookBridge` to check new Gmail messages on demand, or `checkBookBridgeWatchlist` for a manual recheck. Run `stopBookBridge` to remove just the two dashboard triggers. To fully disconnect, remove the two Script Properties and rotate the Vercel sync secret. Database records remain until you delete them in Supabase.
 
 ## Limits and troubleshooting

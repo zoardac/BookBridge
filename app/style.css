@@ -210,7 +210,7 @@ article {
   background: #e5efe8;
   color: #19574c;
 }
-article:nth-child(even) i {
+.reader i[data-tone="1"] {
   background: #efe5fb;
   color: #7b4386;
 }
@@ -463,4 +463,39 @@ footer button {
   .controls input::placeholder {
     font-size: 13px;
   }
+}
+.reader i[data-tone="2"] {
+  background: #fbe6cd;
+  color: #854715;
+}
+.guide {
+  margin: 0 0 14px;
+  background: #ecf4ee;
+  color: #274e46;
+  border-radius: 12px;
+  padding: 14px;
+  font-size: 14px;
+}
+.guide strong {
+  color: #10594e;
+}
+.guide p {
+  margin: 6px 0 0;
+}
+.guide div {
+  display: flex;
+  gap: 15px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.guide a,
+.guide button {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.stamp {
+  font-size: 14px;
+  color: #10594e;
+  margin-bottom: 16px;
 }

@@ -2,7 +2,7 @@ import { db, family, fail, reply } from "../../../lib/server";
 import { stages, change } from "../../../lib/model";
 import { z } from "zod";
 const fields =
-  "id,title,author,child,cents,requested,checked,availability,media,cover,stage,loan,revision";
+  "id,title,author,child,cents,requested,checked,availability,media,cover,stage,loan,shared_at,revision";
 export async function GET(r: Request) {
   if (!(await family(r))) return fail(403);
   const { data, error } = await db()
@@ -14,10 +14,15 @@ export async function GET(r: Request) {
 export async function PATCH(r: Request) {
   if (!(await family(r))) return fail(403);
   const input = z
-    .object({ id: z.uuid(), revision: z.number().int(), stage: z.enum(stages) })
+    .object({
+      id: z.uuid(),
+      revision: z.number().int(),
+      stage: z.enum(stages),
+      shared: z.boolean().optional(),
+    })
     .safeParse(await r.json().catch(() => null));
   if (!input.success) return fail();
-  const { id, revision, stage } = input.data;
+  const { id, revision, stage, shared } = input.data;
   const client = db();
   const { data: b } = await client
     .from("books")
@@ -26,9 +31,14 @@ export async function PATCH(r: Request) {
     .eq("revision", revision)
     .maybeSingle();
   if (!b) return fail(409);
+  if (
+    shared !== undefined &&
+    (!b.loan || b.stage !== "borrowed" || stage !== "borrowed")
+  )
+    return fail();
   const { data, error } = await client
     .from("books")
-    .update(change(b, stage, new Date().toISOString()))
+    .update(change(b, stage, new Date().toISOString(), shared))
     .eq("id", id)
     .eq("revision", revision)
     .select(fields)

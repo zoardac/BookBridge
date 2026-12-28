@@ -8,6 +8,7 @@ create table if not exists public.books (
  stage text not null default 'pending' check(stage in ('pending','approved','watch','borrowed','finished','declined')),
  media text, cover text, loan timestamptz, revision integer not null default 0
 );
+alter table public.books add column if not exists shared_at timestamptz;
 alter table public.books enable row level security;
 revoke all on public.books from public,anon,authenticated;
 grant select,insert,update on public.books to service_role;

@@ -24,6 +24,9 @@ import {
   type Book,
   type Stage,
   change,
+  checkoutURL,
+  needsSharing,
+  parentURL,
   savings,
   money,
   link,
@@ -107,6 +110,7 @@ async function api(update?: object) {
   return res.json();
 }
 export default function Home() {
+  const [copied, copy] = useState("");
   const [books, set] = useState<Book[]>([]),
     [tab, go] = useState(0),
     [user, login] = useState(""),
@@ -157,23 +161,49 @@ export default function Home() {
     archive(false);
     note("");
   }
-  async function move(b: Book, stage: Stage) {
+  async function move(
+    b: Book,
+    stage: Stage,
+    destination?: string | null,
+    shared?: boolean,
+  ) {
+    // Open during the tap, then navigate only after a successful write.
+    const next =
+      destination && !demo ? window.open("about:blank", "_blank") : null;
+    if (next) {
+      next.opener = null;
+      next.document.title = "Saving BookBridge update";
+      next.document.body.textContent = "Saving your update…";
+    }
     wait(true);
     error("");
     try {
       const updated = demo
-        ? { ...b, ...change(b, stage, new Date().toISOString()) }
-        : await api({ id: b.id, stage, revision: b.revision });
+        ? { ...b, ...change(b, stage, new Date().toISOString(), shared) }
+        : await api({ id: b.id, stage, revision: b.revision, shared });
       const all = books.map((x) => (x.id === b.id ? updated : x));
       if (demo) localStorage.setItem(cache, JSON.stringify(all));
       set(all);
+      if (b.stage === "watch" && stage === "approved") navigate(0);
       note(
         b.title +
           " · " +
-          stages[stage] +
-          (stage === "approved" ? " — finish checkout with the library." : ""),
+          (shared === true
+            ? "Sharing confirmed for " + b.child
+            : shared === false
+              ? "Sharing reopened"
+              : stage === "approved"
+                ? "Approved. Confirm checkout at the library."
+                : needsSharing(updated)
+                  ? "Loan recorded. Confirm sharing after Amazon."
+                  : stages[stage]),
       );
+      if (destination && !demo) {
+        if (next && !next.closed) next.location.replace(destination);
+        else window.location.assign(destination);
+      }
     } catch (e) {
+      next?.close();
       error((e as Error).message);
     } finally {
       wait(false);
@@ -209,7 +239,9 @@ export default function Home() {
     );
   const children = Array.from(new Set(books.map((b) => b.child)));
   const family = books.filter((b) => !child || child === b.child);
-  const queue = family.filter((b) => ["pending", "approved"].includes(b.stage));
+  const queue = family.filter(
+    (b) => ["pending", "approved"].includes(b.stage) || needsSharing(b),
+  );
   const groups = [
     closed ? family.filter((b) => b.stage === "declined") : queue,
     family.filter((b) => b.stage === "watch"),
@@ -220,10 +252,13 @@ export default function Home() {
     (b.title + " " + b.author).toLowerCase().includes(q.trim().toLowerCase()),
   );
   const subtitles = [
-    queue.filter((b) => b.availability === "available").length +
+    queue.filter((b) => !b.loan && b.availability === "available").length +
       " available now · " +
       queue.filter((b) => b.stage === "pending").length +
-      " awaiting review",
+      " awaiting review" +
+      (queue.some(needsSharing)
+        ? " · " + queue.filter(needsSharing).length + " to share"
+        : ""),
     "Watched titles are checked daily when sync is enabled.",
     "Keep track of current loans and finished books.",
     "Estimated Amazon value of confirmed library loans, counted once per title and author.",
@@ -371,23 +406,42 @@ export default function Home() {
               text: string,
               Icon = Check,
               primary = false,
+              destination?: string | null,
+              shared?: boolean,
             ) {
               return (
                 <Button
                   disabled={busy}
                   variant={primary ? "default" : "outline"}
-                  onClick={() => move(b, stage)}
+                  onClick={() => move(b, stage, destination, shared)}
                 >
                   <Icon size={15} />
                   {text}
                 </Button>
               );
             }
+            const start = checkoutURL(b);
+            const approve = action(
+              "approved",
+              start ? "Approve & open" : "Approve",
+              start ? ArrowUpRight : Check,
+              true,
+              start,
+            );
             return (
               <article key={b.id}>
                 <div className="row">
                   <span className="reader">
-                    <i>{b.child[0]}</i>
+                    <i
+                      data-tone={
+                        Array.from(b.child).reduce(
+                          (a, c) => a + c.charCodeAt(0),
+                          0,
+                        ) % 3
+                      }
+                    >
+                      {b.child[0]}
+                    </i>
                     {b.child}
                   </span>
                   <span>
@@ -399,7 +453,11 @@ export default function Home() {
                   <Cover b={b} />
                   <div>
                     <small className={b.loan ? "borrowed" : b.availability}>
-                      {b.loan ? stages[b.stage] : labels[b.availability]}
+                      {needsSharing(b)
+                        ? "Ready to share"
+                        : b.loan
+                          ? stages[b.stage]
+                          : labels[b.availability]}
                     </small>
                     <h2>{b.title}</h2>
                     <p>{b.author}</p>
@@ -419,31 +477,113 @@ export default function Home() {
                     )}
                   </div>
                 )}
+                {tab !== 3 && (b.stage === "approved" || needsSharing(b)) && (
+                  <section className="guide">
+                    <strong>
+                      {b.stage === "approved"
+                        ? "1 of 2 · Library checkout"
+                        : "2 of 2 · Share with " + b.child}
+                    </strong>
+                    {b.stage === "approved" ? (
+                      <>
+                        <p>
+                          After borrowing, choose <b>Read with Kindle</b>, then{" "}
+                          <b>Get Library Book</b> on Amazon. If you placed a
+                          hold, wait for the loan before continuing.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p>
+                          In Amazon Parent Dashboard, open <b>Content</b>, find
+                          the title and enable it for {b.child}. Confirm below
+                          after sharing.
+                        </p>
+                        <div>
+                          <button
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(b.title);
+                                copy(b.id);
+                                setTimeout(() => copy(""), 2000);
+                              } catch {
+                                error("Copy the book title manually.");
+                              }
+                            }}
+                          >
+                            {copied === b.id ? "Copied!" : "Copy title"}
+                          </button>
+                          {!demo && (
+                            <a
+                              href={parentURL}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              Open Amazon ↗
+                            </a>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </section>
+                )}
+                {tab !== 3 && b.shared_at && (
+                  <p className="stamp">
+                    Shared with {b.child} · {date(b.shared_at)}
+                  </p>
+                )}
                 {tab !== 3 && (
                   <footer>
                     {b.stage === "pending" && (
                       <>
-                        {action("approved", "Approve", Check, true)}
+                        {approve}
                         {action("watch", "Watch", Eye)}
                         {action("declined", "Decline", X)}
                       </>
                     )}
                     {b.stage === "approved" && (
                       <>
-                        {action("borrowed", "Mark borrowed", BookCheck, true)}
+                        {action(
+                          "borrowed",
+                          "Borrowed · open Amazon",
+                          ArrowUpRight,
+                          true,
+                          parentURL,
+                        )}
                         {action("pending", "Undo approval", Undo2)}
                       </>
                     )}
                     {b.stage === "watch" && (
                       <>
-                        {action("approved", "Approve", Check, true)}
+                        {approve}
                         {action("pending", "Stop watching", Undo2)}
                       </>
                     )}
                     {closed && action("pending", "Restore request", Undo2)}
                     {b.stage === "borrowed" && (
                       <>
-                        {action("finished", "Mark finished", Check, true)}
+                        {needsSharing(b) ? (
+                          action(
+                            "borrowed",
+                            "Mark shared",
+                            BookCheck,
+                            true,
+                            null,
+                            true,
+                          )
+                        ) : (
+                          <>
+                            {action("finished", "Mark finished", Check, true)}
+                            {action(
+                              "borrowed",
+                              "Undo sharing",
+                              Undo2,
+                              false,
+                              null,
+                              false,
+                            )}
+                          </>
+                        )}
                         {action("approved", "Undo loan", Undo2)}
                       </>
                     )}
@@ -456,9 +596,9 @@ export default function Home() {
           })}
         </div>
         <p className="fine">
-          {demo ? "Sample data stays in this browser. " : ""}Approvals are
-          family records only. Borrow through Tennessee READS, then share via
-          the{" "}
+          {demo ? "Sample data stays in this browser. " : ""}Approval opens
+          available titles in Tennessee READS. You confirm borrowing at the
+          library and sharing via the{" "}
           <a
             href="https://parents.amazon.com/"
             target="_blank"

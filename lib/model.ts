@@ -50,12 +50,28 @@ export type Book = Omit<z.infer<typeof incoming>, "source"> & {
   checked: string;
   revision: number;
   loan: string | null;
+  shared_at?: string | null;
 };
-export function change(b: Book, stage: Stage, now: string) {
+export const parentURL = "https://parents.amazon.com/";
+export function needsSharing(b: Book) {
+  return b.stage === "borrowed" && !b.shared_at;
+}
+export function checkoutURL(b: Book) {
+  return b.media && b.availability === "available" && !b.loan ? link(b) : null;
+}
+export function change(b: Book, stage: Stage, now: string, shared?: boolean) {
+  const active = stage === "borrowed" || stage === "finished";
+  if (
+    shared !== undefined &&
+    (!b.loan || b.stage !== "borrowed" || stage !== "borrowed")
+  )
+    throw Error("A confirmed loan is required to update sharing.");
   return {
     stage,
     revision: b.revision + 1,
-    loan: stage === "borrowed" || stage === "finished" ? b.loan || now : null,
+    loan: active ? b.loan || now : null,
+    shared_at:
+      !active || shared === false ? null : b.shared_at || (shared ? now : null),
   };
 }
 export function savings(books: Book[]) {

@@ -128,3 +128,28 @@ test("Gmail sync sends only book fields and skips successful retries", () => {
   });
   assert(!JSON.stringify(requests).includes("private html"));
 });
+import { needsSharing, checkoutURL } from "../lib/model.ts";
+test("Only a matched available edition gets a checkout shortcut", () => {
+  assert.equal(checkoutURL(row), "https://reads.overdrive.com/media/12");
+  for (const availability of ["missing", "unknown", "waitlist", "incompatible"])
+    assert.equal(checkoutURL({ ...row, availability }), null);
+  assert.equal(checkoutURL({ ...row, media: null }), null);
+});
+test("Parent confirms loan and sharing separately without double counting", () => {
+  let b = { ...row, revision: 0, stage: "pending" };
+  const step = (stage, shared) => {
+    b = { ...b, ...change(b, stage, row.requested, shared) };
+  };
+  step("approved");
+  assert.throws(() => step("borrowed", true));
+  step("borrowed");
+  assert(needsSharing(b));
+  step("borrowed", true);
+  assert(!needsSharing(b));
+  assert.equal(savings([b]), 1099);
+  step("borrowed", false);
+  assert(needsSharing(b));
+  step("approved");
+  assert.equal(savings([b]), 0);
+  assert.equal(b.shared_at, null);
+});
