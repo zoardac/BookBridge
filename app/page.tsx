@@ -166,6 +166,7 @@ export default function Home() {
     stage: Stage,
     destination?: string | null,
     shared?: boolean,
+    due?: string,
   ) {
     // Open during the tap, then navigate only after a successful write.
     const next =
@@ -180,7 +181,7 @@ export default function Home() {
     try {
       const updated = demo
         ? { ...b, ...change(b, stage, new Date().toISOString(), shared) }
-        : await api({ id: b.id, stage, revision: b.revision, shared });
+        : await api({ id: b.id, stage, revision: b.revision, shared, due });
       const all = books.map((x) => (x.id === b.id ? updated : x));
       if (demo) localStorage.setItem(cache, JSON.stringify(all));
       set(all);
@@ -202,6 +203,7 @@ export default function Home() {
         if (next && !next.closed) next.location.replace(destination);
         else window.location.assign(destination);
       }
+      return updated as Book;
     } catch (e) {
       next?.close();
       error((e as Error).message);
@@ -209,6 +211,37 @@ export default function Home() {
       wait(false);
     }
   }
+  useEffect(() => {
+    if (demo || !user) return;
+    async function record(event: Event) {
+      const { id, revision, action, due, nonce } = JSON.parse(
+        (event as CustomEvent<string>).detail,
+      );
+      const b = books.find(
+        (x) => x.id === id && x.revision === revision && x.child === "Orri",
+      );
+      let result: Book | undefined;
+      if (b && !busy) {
+        if (
+          action === "approve" &&
+          ["pending", "watch"].includes(b.stage) &&
+          checkoutURL(b)
+        )
+          result = await move(b, "approved");
+        if (action === "loan" && b.stage === "approved" && due)
+          result = await move(b, "borrowed", null, undefined, due);
+        if (action === "share" && needsSharing(b))
+          result = await move(b, "borrowed", null, true);
+      }
+      window.dispatchEvent(
+        new CustomEvent("bb:result", {
+          detail: JSON.stringify({ nonce, revision: result?.revision }),
+        }),
+      );
+    }
+    window.addEventListener("bb:record", record);
+    return () => window.removeEventListener("bb:record", record);
+  }, [books, user, busy]);
   if (!user)
     return (
       <main className="login">
@@ -447,6 +480,9 @@ export default function Home() {
                   <span>
                     {b.loan ? "Borrowed " : "Requested "}
                     {date(b.loan || b.requested)}
+                    {b.loan_due &&
+                      b.stage === "borrowed" &&
+                      " · Due " + b.loan_due}
                   </span>
                 </div>
                 <div className="book">
@@ -527,6 +563,25 @@ export default function Home() {
                     )}
                   </section>
                 )}
+                {!demo &&
+                  tab !== 3 &&
+                  b.child === "Orri" &&
+                  ((start &&
+                    ["pending", "watch", "approved"].includes(b.stage)) ||
+                    needsSharing(b)) && (
+                    <div
+                      data-delivery={JSON.stringify({
+                        id: b.id,
+                        title: b.title,
+                        author: b.author,
+                        child: b.child,
+                        stage: b.stage,
+                        media: b.media,
+                        revision: b.revision,
+                      })}
+                      data-busy={busy}
+                    />
+                  )}
                 {tab !== 3 && b.shared_at && (
                   <p className="stamp">
                     Shared with {b.child} · {date(b.shared_at)}

@@ -9,6 +9,7 @@ create table if not exists public.books (
  media text, cover text, loan timestamptz, revision integer not null default 0
 );
 alter table public.books add column if not exists shared_at timestamptz;
+alter table public.books add column if not exists loan_due date;
 alter table public.books enable row level security;
 revoke all on public.books from public,anon,authenticated;
 grant select,insert,update on public.books to service_role;

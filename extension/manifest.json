@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "BookBridge for Firefox",
+  "version": "0.1.0",
+  "description": "Borrow a reviewed Tennessee READS Kindle loan and share it with Orri.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "delivery@bookbridge-gilt.vercel.app",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  },
+  "permissions": ["storage", "alarms"],
+  "host_permissions": [
+    "https://bookbridge-gilt.vercel.app/*",
+    "https://reads.overdrive.com/*",
+    "https://www.amazon.com/*",
+    "https://parents.amazon.com/*"
+  ],
+  "background": { "scripts": ["background.js"] },
+  "content_scripts": [
+    {
+      "matches": ["https://bookbridge-gilt.vercel.app/*"],
+      "js": ["dashboard.js"]
+    },
+    {
+      "matches": [
+        "https://reads.overdrive.com/media/*",
+        "https://reads.overdrive.com/*/content/media/*",
+        "https://www.amazon.com/kindle-dbs/redeem*",
+        "https://www.amazon.com/kindle-dbs/thankYouPage*",
+        "https://parents.amazon.com/settings/add-content*"
+      ],
+      "js": ["checkout.js"]
+    }
+  ]
+}
