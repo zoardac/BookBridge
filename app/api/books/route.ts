@@ -1,10 +1,33 @@
 import { db, family, fail, reply } from "../../../lib/server";
 import { stages, change, canQueue, expired } from "../../../lib/model";
+import { approvalWindow } from "../../../lib/dispatch";
 import { z } from "zod";
 const fields =
-  "id,title,author,child,cents,requested,checked,availability,media,cover,stage,loan,loan_due,queued_at,shared_at,revision";
+  "id,title,author,child,cents,requested,checked,availability,media,cover,stage,loan,loan_due,queued_at,auto_ticket,shared_at,revision";
 export async function GET(r: Request) {
   if (!(await family(r))) return fail(403);
+  if (new URL(r.url).searchParams.get("pickup") === "1") {
+    const { data, error } = await db()
+      .from("books")
+      .select("auto_ticket,revision")
+      .not("auto_ticket", "is", null)
+      .eq("stage", "pending")
+      .eq("child", "Orri")
+      .eq("availability", "available")
+      .not("media", "is", null)
+      .is("loan", null)
+      .gt("queued_at", new Date(Date.now() - approvalWindow).toISOString())
+      .order("queued_at")
+      .limit(1)
+      .maybeSingle();
+    return error
+      ? fail(500)
+      : reply(
+          data
+            ? { ticket: data.auto_ticket, revision: data.revision }
+            : { empty: true },
+        );
+  }
   const { data, error } = await db()
     .from("books")
     .select(fields)
@@ -18,7 +41,7 @@ export async function PATCH(r: Request) {
       id: z.uuid(),
       revision: z.number().int(),
       stage: z.enum(stages),
-      intent: z.enum(["queue", "rewatch", "date"]).optional(),
+      intent: z.enum(["queue", "rewatch", "date", "auto"]).optional(),
       due: z.iso.date().optional(),
       shared: z.boolean().optional(),
     })
@@ -39,7 +62,10 @@ export async function PATCH(r: Request) {
     .maybeSingle();
   if (!b) return fail(409);
   if (intent && shared !== undefined) return fail();
-  if (intent === "queue" && (stage !== "pending" || !canQueue(b) || due))
+  if (
+    (intent === "auto" || intent === "queue") &&
+    (stage !== "pending" || !canQueue(b) || due)
+  )
     return fail();
   if (
     intent === "date" &&
@@ -79,8 +105,9 @@ export async function PATCH(r: Request) {
     .from("books")
     .update({
       ...change(b, stage, new Date().toISOString(), shared),
+      auto_ticket: intent === "auto" ? crypto.randomUUID() : null,
       queued_at:
-        intent === "queue"
+        intent === "queue" || intent === "auto"
           ? new Date().toISOString()
           : ["approved", "borrowed", "finished"].includes(stage)
             ? b.queued_at

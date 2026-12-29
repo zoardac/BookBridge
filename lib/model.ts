@@ -49,6 +49,7 @@ export type Book = Omit<z.infer<typeof incoming>, "source"> & {
   stage: Stage;
   checked: string;
   revision: number;
+  auto_ticket?: string | null;
   queued_at?: string | null;
   loan_due?: string | null;
   loan: string | null;

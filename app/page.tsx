@@ -37,6 +37,7 @@ import {
   money,
   link,
 } from "../lib/model";
+import { eligibleForPickup } from "../lib/dispatch";
 import { sample } from "../lib/demo";
 const endpoint = process.env.NEXT_PUBLIC_SUPABASE_URL,
   key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -93,10 +94,10 @@ function Cover({ b }: { b: Book }) {
     </div>
   );
 }
-async function api(update?: object) {
+async function api(update?: object, pickup = false) {
   const session = (await client!.auth.getSession()).data.session;
   if (!session) throw Error("Please sign in again.");
-  const res = await fetch("/api/books", {
+  const res = await fetch(pickup ? "/api/books?pickup=1" : "/api/books", {
     method: update ? "PATCH" : "GET",
     headers: {
       authorization: "Bearer " + session.access_token,
@@ -205,7 +206,7 @@ export default function Home() {
     destination?: string | null,
     shared?: boolean,
     due?: string,
-    intent?: "date" | "rewatch" | "queue",
+    intent?: "date" | "rewatch" | "auto",
   ) {
     // Open during the tap, then navigate only after a successful write.
     const next =
@@ -226,7 +227,7 @@ export default function Home() {
               stage === "borrowed" || stage === "finished"
                 ? (due ?? b.loan_due)
                 : null,
-            queued_at: intent === "queue" ? new Date().toISOString() : null,
+            queued_at: intent === "auto" ? new Date().toISOString() : null,
             ...(intent === "rewatch"
               ? {
                   id: crypto.randomUUID(),
@@ -254,13 +255,13 @@ export default function Home() {
         pick("");
         focusBook(updated.id);
       }
-      if (intent === "queue" || (b.stage === "watch" && stage === "approved"))
+      if (intent === "auto" || (b.stage === "watch" && stage === "approved"))
         navigate(0);
       note(
         b.title +
           " · " +
-          (intent === "queue"
-            ? "Queued for Firefox. Open Requests on your Mac to deliver."
+          (intent === "auto"
+            ? "Approved. Firefox can start this loan automatically within 24 hours."
             : intent === "date"
               ? "Due date saved"
               : intent === "rewatch"
@@ -293,6 +294,39 @@ export default function Home() {
       const { id, revision, action, due, nonce } = JSON.parse(
         (event as CustomEvent<string>).detail,
       );
+      if (action === "pickup" || action === "confirmPickup") {
+        let payload: object = { unavailable: true };
+        try {
+          if (!busy) {
+            if (action === "pickup") {
+              payload = await api(undefined, true);
+            } else {
+              const fresh: Book[] = await api();
+              const claimed = fresh.find(
+                (item) =>
+                  item.id === id &&
+                  item.revision === revision &&
+                  item.stage === "approved" &&
+                  item.child === "Orri" &&
+                  !item.loan &&
+                  !item.auto_ticket,
+              );
+              if (claimed) {
+                set(fresh);
+                payload = { confirmed: true };
+              }
+            }
+          }
+        } catch {
+          /* A logged-out or unreachable dashboard cannot start a loan. */
+        }
+        window.dispatchEvent(
+          new CustomEvent("bb:result", {
+            detail: JSON.stringify({ nonce, ...payload }),
+          }),
+        );
+        return;
+      }
       const b = books.find(
         (x) => x.id === id && x.revision === revision && x.child === "Orri",
       );
@@ -318,6 +352,42 @@ export default function Home() {
     window.addEventListener("bb:record", record);
     return () => window.removeEventListener("bb:record", record);
   }, [books, user, busy]);
+  // While waiting on a phone, reflect the Mac's progress. Never replace a
+  // newer revision or let a slow poll interfere with checkout writes.
+  useEffect(() => {
+    if (
+      !user ||
+      demo ||
+      busy ||
+      !books.some(
+        (b) =>
+          b.queued_at &&
+          !b.shared_at &&
+          Date.now() - Date.parse(b.queued_at) < 86400000,
+      )
+    )
+      return;
+    let live = true;
+    const timer = setInterval(async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const fresh: Book[] = await api();
+        if (live)
+          set((old) =>
+            old.map((b) => {
+              const next = fresh.find((x) => x.id === b.id);
+              return next && next.revision > b.revision ? next : b;
+            }),
+          );
+      } catch {
+        /* Manual refresh surfaces connection errors. */
+      }
+    }, 20000);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [user, books, busy]);
   if (!user)
     return (
       <main className="login">
@@ -444,6 +514,7 @@ export default function Home() {
         </div>
       </header>
       <main className="wrap">
+        {!demo && <div data-bb-receiver="" />}
         <section className="hero">
           <div>
             <div className="eyebrow">
@@ -705,19 +776,42 @@ export default function Home() {
                     className="queueAction"
                     variant="outline"
                     disabled={busy}
-                    onClick={() =>
-                      move(b, "pending", null, undefined, undefined, "queue")
-                    }
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          "Authorize your Mac to borrow “" +
+                            b.title +
+                            "” for 21 days and share it with Orri via Amazon Kids? Firefox can start automatically for the next 24 hours. No purchase.",
+                        )
+                      )
+                        void move(
+                          b,
+                          "pending",
+                          null,
+                          undefined,
+                          undefined,
+                          "auto",
+                        );
+                    }}
                   >
-                    Approve & queue for Mac
+                    Approve auto-delivery on Mac
                   </Button>
                 )}
                 {queued(b) && (
                   <section className="guide">
-                    <strong>Ready on your Mac</strong>
+                    <strong>
+                      {b.auto_ticket
+                        ? eligibleForPickup(b)
+                          ? "Waiting for Mac"
+                          : "Approval expired"
+                        : "Manual approval"}
+                    </strong>
                     <p>
-                      Open BookBridge in Firefox and choose Approve &amp;
-                      Deliver to start the loan.
+                      {b.auto_ticket
+                        ? eligibleForPickup(b)
+                          ? "Keep BookBridge open in Firefox with auto-delivery on. You can cancel until pickup."
+                          : "Cancel the queue and approve again to restart."
+                        : "Open Firefox and choose Approve & Deliver."}
                     </p>
                   </section>
                 )}
@@ -739,12 +833,20 @@ export default function Home() {
                   <section className="guide">
                     <strong>
                       {b.stage === "approved"
-                        ? "1 of 2 · Library checkout"
+                        ? b.queued_at
+                          ? "Mac picked up this approval"
+                          : "1 of 2 · Library checkout"
                         : "2 of 2 · Share with " + b.child}
                     </strong>
                     {b.stage === "approved" ? (
                       <>
                         <p>
+                          {b.queued_at && (
+                            <strong>
+                              Let Firefox finish. If interrupted, check READS
+                              Loans before retrying.{" "}
+                            </strong>
+                          )}
                           After borrowing, choose <b>Read with Kindle</b>, then{" "}
                           <b>Get Library Book</b> on Amazon. If you placed a
                           hold, wait for the loan before continuing.
