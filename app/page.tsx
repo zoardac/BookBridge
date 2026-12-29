@@ -21,6 +21,12 @@ import {
 } from "lucide-react";
 import { Button } from "../components/ui/button";
 import {
+  canQueue,
+  centralDate,
+  countdown,
+  expired,
+  loansURL,
+  remaining,
   type Book,
   type Stage,
   change,
@@ -120,15 +126,31 @@ export default function Home() {
     [q, search] = useState(""),
     [closed, archive] = useState(false),
     [message, note] = useState("");
+  const [today, setToday] = useState("");
+  useEffect(() => {
+    const tick = () => setToday(centralDate());
+    tick();
+    const timer = setInterval(tick, 60000);
+    window.addEventListener("focus", tick);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", tick);
+    };
+  }, []);
   const [focusId, focusBook] = useState("");
   useEffect(() => {
+    const shelf =
+      new URLSearchParams(location.search).get("shelf") ||
+      sessionStorage.getItem("bbShelfLogin");
+    sessionStorage.removeItem("bbShelfLogin");
     const id =
+      shelf ||
       new URLSearchParams(location.search).get("watch") ||
       sessionStorage.getItem("bbWatchLogin") ||
       "";
     sessionStorage.removeItem("bbWatchLogin");
     if (/^[a-f0-9-]{36}$/i.test(id)) {
-      go(1);
+      go(shelf ? 2 : 1);
       focusBook(id);
     }
   }, []);
@@ -183,6 +205,7 @@ export default function Home() {
     destination?: string | null,
     shared?: boolean,
     due?: string,
+    intent?: "date" | "rewatch" | "queue",
   ) {
     // Open during the tap, then navigate only after a successful write.
     const next =
@@ -196,24 +219,61 @@ export default function Home() {
     error("");
     try {
       const updated = demo
-        ? { ...b, ...change(b, stage, new Date().toISOString(), shared) }
-        : await api({ id: b.id, stage, revision: b.revision, shared, due });
-      const all = books.map((x) => (x.id === b.id ? updated : x));
+        ? {
+            ...b,
+            ...change(b, stage, new Date().toISOString(), shared),
+            loan_due:
+              stage === "borrowed" || stage === "finished"
+                ? (due ?? b.loan_due)
+                : null,
+            queued_at: intent === "queue" ? new Date().toISOString() : null,
+            ...(intent === "rewatch"
+              ? {
+                  id: crypto.randomUUID(),
+                  availability: "unknown",
+                  requested: new Date().toISOString(),
+                }
+              : {}),
+          }
+        : await api({
+            id: b.id,
+            stage,
+            revision: b.revision,
+            shared,
+            due,
+            intent,
+          });
+      const all =
+        intent === "rewatch"
+          ? [updated, ...books]
+          : books.map((x) => (x.id === b.id ? updated : x));
       if (demo) localStorage.setItem(cache, JSON.stringify(all));
       set(all);
-      if (b.stage === "watch" && stage === "approved") navigate(0);
+      if (intent === "rewatch") {
+        navigate(1);
+        pick("");
+        focusBook(updated.id);
+      }
+      if (intent === "queue" || (b.stage === "watch" && stage === "approved"))
+        navigate(0);
       note(
         b.title +
           " · " +
-          (shared === true
-            ? "Sharing confirmed for " + b.child
-            : shared === false
-              ? "Sharing reopened"
-              : stage === "approved"
-                ? "Approved. Confirm checkout at the library."
-                : needsSharing(updated)
-                  ? "Loan recorded. Confirm sharing after Amazon."
-                  : stages[stage]),
+          (intent === "queue"
+            ? "Queued for Firefox. Open Requests on your Mac to deliver."
+            : intent === "date"
+              ? "Due date saved"
+              : intent === "rewatch"
+                ? "Watching again"
+                : shared === true
+                  ? "Sharing confirmed for " + b.child
+                  : shared === false
+                    ? "Sharing reopened"
+                    : stage === "approved"
+                      ? "Approved. Confirm checkout at the library."
+                      : needsSharing(updated)
+                        ? "Loan recorded. Confirm sharing after Amazon."
+                        : stages[stage]),
       );
       if (destination && !demo) {
         if (next && !next.closed) next.location.replace(destination);
@@ -273,7 +333,11 @@ export default function Home() {
         {client && (
           <Button
             onClick={async () => {
-              if (focusId) sessionStorage.setItem("bbWatchLogin", focusId);
+              if (focusId)
+                sessionStorage.setItem(
+                  tab === 2 ? "bbShelfLogin" : "bbWatchLogin",
+                  focusId,
+                );
               const { error: e } = await client.auth.signInWithOAuth({
                 provider: "google",
                 options: { redirectTo: location.origin + "/" },
@@ -289,15 +353,28 @@ export default function Home() {
     );
   const children = Array.from(new Set(books.map((b) => b.child)));
   const family = books.filter((b) => !child || child === b.child);
-  const queue = family.filter(
-    (b) => ["pending", "approved"].includes(b.stage) || needsSharing(b),
-  );
+  const queued = (b: Book) => !!b.queued_at && b.stage === "pending";
+  const urgency = (b: Book) =>
+    b.stage === "finished"
+      ? 100000
+      : expired(b, today)
+        ? 90000
+        : (remaining(b, today) ?? 80000);
+  const queue = family
+    .filter((b) => ["pending", "approved"].includes(b.stage) || needsSharing(b))
+    .sort((a, b) => Number(queued(b)) - Number(queued(a)));
   const groups = [
     closed ? family.filter((b) => b.stage === "declined") : queue,
     family
       .filter((b) => b.stage === "watch")
       .sort((a, b) => Number(b.id === focusId) - Number(a.id === focusId)),
-    family.filter((b) => b.loan),
+    family
+      .filter((b) => b.loan)
+      .sort(
+        (a, b) =>
+          Number(b.id === focusId) - Number(a.id === focusId) ||
+          urgency(a) - urgency(b),
+      ),
     family.filter((b) => b.loan),
   ];
   const list = groups[tab].filter((b) =>
@@ -306,13 +383,19 @@ export default function Home() {
   const subtitles = [
     queue.filter((b) => !b.loan && b.availability === "available").length +
       " available now · " +
-      queue.filter((b) => b.stage === "pending").length +
+      queue.filter((b) => b.stage === "pending" && !queued(b)).length +
       " awaiting review" +
+      (queue.some(queued)
+        ? " · " + queue.filter(queued).length + " queued for Firefox"
+        : "") +
       (queue.some(needsSharing)
         ? " · " + queue.filter(needsSharing).length + " to share"
         : ""),
     "Hourly alerts when enabled · Up to 20 titles per check.",
-    "Keep track of current loans and finished books.",
+    groups[2].filter((b) => b.stage === "borrowed" && urgency(b) <= 3).length +
+      " due within 3 days · " +
+      groups[2].filter((b) => expired(b, today)).length +
+      " expired",
     "Estimated Amazon value of confirmed library loans, counted once per title and author.",
   ];
   return (
@@ -473,6 +556,15 @@ export default function Home() {
               );
             }
             const start = checkoutURL(b);
+            const days = remaining(b, today || centralDate());
+            const ended = days !== null && days < 0;
+            const watching = books.some(
+              (x) =>
+                x.stage === "watch" &&
+                x.child === b.child &&
+                x.title === b.title &&
+                x.author === b.author,
+            );
             const approve = action(
               "approved",
               start ? "Approve & open" : "Approve",
@@ -499,30 +591,141 @@ export default function Home() {
                   <span>
                     {b.loan ? "Borrowed " : "Requested "}
                     {date(b.loan || b.requested)}
-                    {b.loan_due &&
-                      b.stage === "borrowed" &&
-                      " · Due " + b.loan_due}
                   </span>
                 </div>
                 <div className="book">
                   <Cover b={b} />
                   <div>
                     <small className={b.loan ? "borrowed" : b.availability}>
-                      {needsSharing(b)
-                        ? "Ready to share"
-                        : b.loan
-                          ? stages[b.stage]
-                          : labels[b.availability]}
+                      {queued(b)
+                        ? "Queued for Firefox"
+                        : needsSharing(b)
+                          ? "Ready to share"
+                          : b.loan
+                            ? stages[b.stage]
+                            : labels[b.availability]}
                     </small>
                     <h2>{b.title}</h2>
                     <p>{b.author}</p>
                     <p className="price">{money(b.cents)} on Amazon</p>
                   </div>
                 </div>
+                {tab === 2 && b.loan && (
+                  <section
+                    className="guide loanpanel"
+                    data-tone={
+                      ended
+                        ? "expired"
+                        : days !== null && days <= 3
+                          ? "soon"
+                          : "normal"
+                    }
+                  >
+                    <strong>
+                      {countdown(days)}
+                      {b.loan_due &&
+                        " · " +
+                          new Date(
+                            b.loan_due + "T12:00:00Z",
+                          ).toLocaleDateString("en-US", {
+                            month: "short",
+                            day: "numeric",
+                            year: "numeric",
+                            timeZone: "UTC",
+                          })}
+                    </strong>
+                    <div>
+                      {!demo && (
+                        <a href={loansURL} target="_blank" rel="noreferrer">
+                          Check renewal options ↗
+                        </a>
+                      )}
+                      {ended &&
+                        (watching ? (
+                          <span>Already watching</span>
+                        ) : (
+                          <button
+                            disabled={busy}
+                            onClick={() =>
+                              move(
+                                b,
+                                "watch",
+                                null,
+                                undefined,
+                                undefined,
+                                "rewatch",
+                              )
+                            }
+                          >
+                            Watch again
+                          </button>
+                        ))}
+                    </div>
+                    <details key={b.loan_due || "empty"}>
+                      <summary>
+                        {b.loan_due ? "Update after renewal" : "Add due date"}
+                      </summary>
+                      <p>
+                        Enter the date shown on your READS loan. Saving updates
+                        BookBridge only.
+                      </p>
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const value = String(
+                            new FormData(e.currentTarget).get("due"),
+                          );
+                          if (value && value !== b.loan_due)
+                            void move(
+                              b,
+                              b.stage,
+                              null,
+                              undefined,
+                              value,
+                              "date",
+                            );
+                        }}
+                      >
+                        <input
+                          type="date"
+                          name="due"
+                          aria-label={"Due date for " + b.title}
+                          defaultValue={b.loan_due || ""}
+                          required
+                        />
+                        <Button disabled={busy} type="submit">
+                          Save date
+                        </Button>
+                      </form>
+                    </details>
+                  </section>
+                )}
+                {tab !== 3 && !demo && canQueue(b) && (
+                  <Button
+                    className="queueAction"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      move(b, "pending", null, undefined, undefined, "queue")
+                    }
+                  >
+                    Approve & queue for Mac
+                  </Button>
+                )}
+                {queued(b) && (
+                  <section className="guide">
+                    <strong>Ready on your Mac</strong>
+                    <p>
+                      Open BookBridge in Firefox and choose Approve &amp;
+                      Deliver to start the loan.
+                    </p>
+                  </section>
+                )}
                 {!b.loan && (
                   <div className="row detail">
                     <span>
-                      {stages[b.stage]} · Last check {date(b.checked)}
+                      {queued(b) ? "Approved" : stages[b.stage]} · Last check{" "}
+                      {date(b.checked)}
                     </span>
                     {!demo && (
                       <a target="_blank" rel="noreferrer" href={link(b)}>
@@ -608,7 +811,8 @@ export default function Home() {
                 )}
                 {tab !== 3 && (
                   <footer>
-                    {b.stage === "pending" && (
+                    {queued(b) && action("pending", "Cancel queue", Undo2)}
+                    {b.stage === "pending" && !queued(b) && (
                       <>
                         {approve}
                         {action("watch", "Watch", Eye)}
@@ -634,7 +838,10 @@ export default function Home() {
                       </>
                     )}
                     {closed && action("pending", "Restore request", Undo2)}
-                    {b.stage === "borrowed" && (
+                    {ended &&
+                      b.stage === "borrowed" &&
+                      action("finished", "Mark finished", Check)}
+                    {b.stage === "borrowed" && !ended && (
                       <>
                         {needsSharing(b) ? (
                           action(
@@ -662,6 +869,7 @@ export default function Home() {
                       </>
                     )}
                     {b.stage === "finished" &&
+                      !ended &&
                       action("borrowed", "Return to reading", BookOpen)}
                   </footer>
                 )}

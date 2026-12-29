@@ -1,6 +1,6 @@
 // Add this file alongside Kindle Requests v3.2 in the same private Apps Script.
 // No edits to your email trigger. See README for Script Properties.
-function bridgeApi_(method, body) {
+function bridgeApi_(method, body, loans) {
   const p = PropertiesService.getScriptProperties();
   const host = p.getProperty("BOOKBRIDGE_URL") || "";
   const secret = p.getProperty("SYNC_SECRET") || "";
@@ -18,7 +18,10 @@ function bridgeApi_(method, body) {
     options.contentType = "application/json";
     options.payload = JSON.stringify(body);
   }
-  const response = UrlFetchApp.fetch(host + "/api/sync", options);
+  const response = UrlFetchApp.fetch(
+    host + "/api/sync" + (loans ? "?loans=1" : ""),
+    options,
+  );
   if (response.getResponseCode() !== 200)
     throw Error("BookBridge HTTP " + response.getResponseCode());
   return JSON.parse(response.getContentText());
@@ -211,19 +214,119 @@ function checkBookBridgeWatchlist() {
 function stopBookBridge() {
   for (const t of ScriptApp.getProjectTriggers())
     if (
-      ["syncBookBridge", "checkBookBridgeWatchlist"].includes(
-        t.getHandlerFunction(),
-      )
+      [
+        "syncBookBridge",
+        "checkBookBridgeWatchlist",
+        "checkLoanAlerts",
+      ].includes(t.getHandlerFunction())
     )
       ScriptApp.deleteTrigger(t);
 }
 function installBookBridge() {
   bridgeApi_("get");
   stopBookBridge();
+  installLoanAlerts();
   ScriptApp.newTrigger("syncBookBridge").timeBased().everyMinutes(15).create();
   ScriptApp.newTrigger("checkBookBridgeWatchlist")
     .timeBased()
     .everyHours(1)
     .create();
   syncBookBridge();
+}
+
+// Install once, independently of Gmail intake and availability checks.
+function installLoanAlerts() {
+  const loans = bridgeApi_("get", null, true);
+  if (!Array.isArray(loans) || loans.some((b) => !b.loan))
+    throw Error("Deploy the loan API first.");
+  const previous = ScriptApp.getProjectTriggers().filter(
+    (t) => t.getHandlerFunction() === "checkLoanAlerts",
+  );
+  ScriptApp.newTrigger("checkLoanAlerts").timeBased().everyHours(1).create();
+  previous.forEach((t) => ScriptApp.deleteTrigger(t));
+  console.log("Hourly loan alerts installed.");
+}
+function checkLoanAlerts() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return;
+  try {
+    const now = new Date();
+    const today = Utilities.formatDate(now, "America/Chicago", "yyyy-MM-dd");
+    const hour = Number(Utilities.formatDate(now, "America/Chicago", "HH"));
+    const rows = bridgeApi_("get", null, true);
+    const props = PropertiesService.getUserProperties();
+    const host =
+      PropertiesService.getScriptProperties().getProperty("BOOKBRIDGE_URL");
+    const owner = Session.getEffectiveUser().getEmail();
+    let sent = 0,
+      errors = 0;
+    for (const b of rows) {
+      if (!b.loan) throw Error("Deploy the loan API first.");
+      const notify = (key, subject, body) => {
+        if (props.getProperty(key)) return;
+        try {
+          MailApp.sendEmail(
+            owner,
+            subject.replace(/[\r\n]+/g, " ").slice(0, 145),
+            body,
+          );
+          props.setProperty(key, String(+now));
+          sent++;
+        } catch {
+          errors++;
+        }
+      };
+      const shelf = host + "/?shelf=" + encodeURIComponent(b.id);
+      const days = (Date.parse(b.loan_due) - Date.parse(today)) / 86400000;
+      if (
+        b.stage === "borrowed" &&
+        days >= 0 &&
+        days <= 3 &&
+        hour >= 8 &&
+        hour < 21
+      )
+        notify(
+          "loanDue:" + b.id + ":" + b.loan_due,
+          "Due " + b.loan_due + " | " + b.title,
+          b.title +
+            " for " +
+            b.child +
+            " is due " +
+            b.loan_due +
+            ".\n\nCheck renewal options on Tennessee READS\nhttps://reads.overdrive.com/account/loans\n\nAfter renewing, update the due date in BookBridge\n" +
+            shelf,
+        );
+      if (
+        b.queued_at &&
+        b.shared_at &&
+        Date.parse(b.shared_at) >= Date.parse(b.queued_at) &&
+        +now - Date.parse(b.shared_at) < 7 * 86400000
+      )
+        notify(
+          "loanShared:" + b.id + ":" + b.queued_at,
+          "Shared with " + b.child + " | " + b.title,
+          "BookBridge recorded Amazon Kids sharing for " +
+            b.title +
+            ". Sync the Kindle to check the download.\n" +
+            shelf,
+        );
+    }
+    for (const [key, value] of Object.entries(props.getProperties()))
+      if (
+        /^loan(Due|Shared):/.test(key) &&
+        Number(value) < +now - 90 * 86400000
+      )
+        props.deleteProperty(key);
+    console.log(
+      "Loans: " +
+        rows.length +
+        ". Emails sent: " +
+        sent +
+        ". Errors: " +
+        errors,
+    );
+    if (errors) throw Error("Some loan emails failed. Check mail quota.");
+  } finally {
+    lock.releaseLock();
+  }
 }

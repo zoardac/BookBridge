@@ -499,3 +499,40 @@ footer button {
   color: #10594e;
   margin-bottom: 16px;
 }
+
+.loanpanel[data-tone="soon"] {
+  background: #fff2ce;
+  color: #734900;
+}
+.loanpanel[data-tone="expired"] {
+  background: #eff0f2;
+  color: #494f5a;
+}
+.loanpanel strong {
+  color: inherit;
+}
+.loanpanel summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-top: 10px;
+}
+.loanpanel form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.loanpanel input {
+  min-width: 0;
+  max-width: 100%;
+  background: white;
+  color: #183c35;
+  padding: 8px;
+  border: 1px solid #bbcec9;
+  border-radius: 8px;
+}
+.queueAction {
+  width: 100%;
+  margin-bottom: 12px;
+}

@@ -10,6 +10,15 @@ export async function POST(r: Request) {
 }
 export async function GET(r: Request) {
   if (!machine(r)) return fail(401);
+  if (new URL(r.url).searchParams.get("loans") === "1") {
+    const { data, error } = await db()
+      .from("books")
+      .select("id,title,child,loan_due,loan,shared_at,queued_at,stage")
+      .in("stage", ["borrowed", "finished"])
+      .not("loan", "is", null)
+      .order("loan", { ascending: false });
+    return error ? fail(500) : reply(data);
+  }
   const { data, error } = await db()
     .from("books")
     .select("id,title,author,availability,revision,child,cents")
@@ -25,6 +34,15 @@ export async function PATCH(r: Request) {
     .safeParse(await r.json().catch(() => null));
   if (!parsed.success) return fail();
   const { id, revision, availability, media, cover } = parsed.data;
+  if (new URL(r.url).searchParams.get("loans") === "1") {
+    const { data, error } = await db()
+      .from("books")
+      .select("id,title,child,loan_due,loan,shared_at,queued_at,stage")
+      .in("stage", ["borrowed", "finished"])
+      .not("loan", "is", null)
+      .order("loan", { ascending: false });
+    return error ? fail(500) : reply(data);
+  }
   const { data, error } = await db()
     .from("books")
     .update({

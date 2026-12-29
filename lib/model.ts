@@ -49,6 +49,7 @@ export type Book = Omit<z.infer<typeof incoming>, "source"> & {
   stage: Stage;
   checked: string;
   revision: number;
+  queued_at?: string | null;
   loan_due?: string | null;
   loan: string | null;
   shared_at?: string | null;
@@ -56,7 +57,7 @@ export type Book = Omit<z.infer<typeof incoming>, "source"> & {
 export const parentURL =
   "https://parents.amazon.com/settings/add-content?isChildSelected=false";
 export function needsSharing(b: Book) {
-  return b.stage === "borrowed" && !b.shared_at;
+  return b.stage === "borrowed" && !b.shared_at && !expired(b);
 }
 export function checkoutURL(b: Book) {
   return b.media && b.availability === "available" && !b.loan ? link(b) : null;
@@ -93,4 +94,37 @@ export function link(b: Book) {
       ? "media/" + b.media
       : "search?query=" + encodeURIComponent(b.title))
   );
+}
+
+export const loansURL = "https://reads.overdrive.com/account/loans";
+export function centralDate(now = new Date()) {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "America/Chicago",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+export function remaining(b: Book, today = centralDate()) {
+  return b.loan && b.loan_due
+    ? (Date.parse(b.loan_due) - Date.parse(today)) / 86400000
+    : null;
+}
+export function countdown(days: number | null) {
+  if (days === null) return "Due date unknown";
+  if (days < 0) return "Expired";
+  if (days === 0) return "Due today";
+  if (days === 1) return "Due tomorrow";
+  return days + " days left";
+}
+export function canQueue(b: Book) {
+  return (
+    b.child === "Orri" &&
+    !b.queued_at &&
+    ["pending", "watch"].includes(b.stage) &&
+    !!checkoutURL(b)
+  );
+}
+export function expired(b: Book, today = centralDate()) {
+  return (remaining(b, today) ?? 0) < 0;
 }
