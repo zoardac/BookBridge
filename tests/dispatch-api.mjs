@@ -29,6 +29,10 @@ function query() {
       predicates.push((r) => r[k] === v);
       return this;
     },
+    in(k, values) {
+      predicates.push((r) => values.includes(r[k]));
+      return this;
+    },
     is(k, v) {
       return this.eq(k, v);
     },
@@ -72,13 +76,14 @@ const handlers = registerHooks({
       format: "module",
       shortCircuit: true,
       source:
-        "export const family=()=>globalThis.mobile.allowed(), db=()=>({from:globalThis.mobile.query}), reply=Response.json.bind(Response), fail=(status=400)=>new Response(null,{status});",
+        "export const machine=()=>globalThis.mobile.allowed(), family=()=>globalThis.mobile.allowed(), db=()=>({from:globalThis.mobile.query}), reply=Response.json.bind(Response), fail=(status=400)=>new Response(null,{status});",
     };
   },
 });
 globalThis.mobile = { allowed: () => authenticated, query };
 const books = await import("../app/api/books/route.ts");
 const dispatch = await import("../app/api/dispatch/route.ts");
+const sync = await import("../app/api/sync/route.ts");
 handlers.deregister();
 const patch = (changes) =>
   books.PATCH(
@@ -132,4 +137,44 @@ test("Legacy approvals and expired tickets cannot be picked up", async () => {
   row.queued_at = "2020-01-01T00:00:00Z";
   assert.equal((await claim(old)).status, 409);
   assert.deepEqual(await (await poll()).json(), { empty: true });
+});
+
+test("Retry updates only unresolved, unqueued requests without issuing approval", async () => {
+  const retry = () =>
+    sync.PATCH(
+      new Request("https://example.org/api/sync?unmatched=1", {
+        method: "PATCH",
+        body: JSON.stringify({
+          id: original.id,
+          revision: 0,
+          availability: "available",
+          media: "10643816",
+          cover: null,
+        }),
+      }),
+    );
+  authenticated = false;
+  assert.equal((await retry()).status, 401);
+  authenticated = true;
+  for (const stage of ["pending", "approved"]) {
+    row = { ...original, stage, media: null, availability: "unknown" };
+    assert.equal((await (await retry()).json()).ok, true);
+    assert.equal(row.stage, stage);
+    assert.equal(row.media, "10643816");
+    assert.equal(row.auto_ticket, null);
+    assert.equal(row.revision, 1);
+  }
+  for (const change of [
+    { revision: 1 },
+    { stage: "declined" },
+    { stage: "borrowed" },
+    { loan: "2026-12-28" },
+    { availability: "available" },
+    { queued_at: new Date().toISOString() },
+    { auto_ticket: crypto.randomUUID() },
+  ]) {
+    row = { ...original, availability: "missing", ...change };
+    assert.equal((await (await retry()).json()).ok, false);
+    assert.equal(row.media, "123");
+  }
 });

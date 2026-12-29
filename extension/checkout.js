@@ -74,6 +74,28 @@
   const title = clean(j.title),
     author = clean(j.author),
     parts = author.split(" ");
+  // The READS title is shorter. Amazon must still match the requested edition.
+  const graphic = title.match(/^(.+?)\s+\((.+?)\s+graphic novel\s+#(\d+)\)$/);
+  const libraryTitle = graphic ? graphic[1] : title;
+  function editionMatches() {
+    if (!graphic) return true;
+    if (
+      title ===
+        "i survived the great molasses flood, 1919 (i survived graphic novel #11)" &&
+      author === "lauren tarshis"
+    )
+      return String(j.media) === "10643816";
+    return all("a[href*='seriesId']").some((a) => {
+      const label = clean(a.getAttribute("aria-label"));
+      const series = graphic[2] + ": the graphic novel series";
+      const number = "#" + graphic[3];
+      return (
+        label.startsWith(number + " in the " + series + ".") ||
+        (text(a) === number + " in series" &&
+          label === "search for all titles in the " + series)
+      );
+    });
+  }
   const reverse = parts.at(-1) + ", " + parts.slice(0, -1).join(" ");
   const exact = (s, root = document) =>
     all("span,div,p,b,strong,h1,h2,h3,h4,a,label,li,button,em", root).filter(
@@ -105,7 +127,7 @@
   }
   function due(s) {
     const date = s.match(
-      /(?:checked out to you until|loan expires:?)\s+([a-z]+ \d{1,2}, \d{4})/i,
+      /(?:checked out to you until|loan expires\s*:?)\s*([a-z]+ \d{1,2}, \d{4})/i,
     )?.[1];
     if (!date) return;
     const d = new Date(date + " 12:00 UTC");
@@ -159,7 +181,7 @@
         links.filter(
           (a) =>
             a.pathname.replace(/\/$/, "").endsWith("/media/" + j.media) &&
-            text(a) === title,
+            text(a) === libraryTitle,
         ),
       );
       if (!link) return;
@@ -204,7 +226,8 @@
   }
   async function reads() {
     const matches = () =>
-      text(one(all("h1.TitleDetailsHeading-title"))) === title &&
+      editionMatches() &&
+      text(one(all("h1.TitleDetailsHeading-title"))) === libraryTitle &&
       all(".TitleDetailsHeading-creatorLink").some((e) => text(e) === author) &&
       all(
         ".TitleDetails-formatHeading, #TitleDetailsSidebar-formatsHeader + ul li",
@@ -234,7 +257,7 @@
     const valid = () =>
       matches() &&
       modal() === dialog &&
-      exact(title, dialog).length === 1 &&
+      exact(libraryTitle, dialog).length === 1 &&
       /\bebook\b/.test(text(dialog));
     must(valid());
     const select = one(all("select", dialog));
@@ -262,7 +285,7 @@
     );
     // Confirm the loan independently of the rendering of the Kindle logo.
     const confirmation = () => {
-      const phrase = title + " is checked out to you until";
+      const phrase = libraryTitle + " is checked out to you until";
       const candidates = all(
         "section,article,div,p,dialog,[role=dialog]",
       ).filter((p) => {
@@ -403,9 +426,19 @@
         !byline.includes("by" + author + " (author)")
       )
         return;
-      reason = "Loan expiration missing or different";
+      reason =
+        "Cannot verify Amazon loan expiration. READS: " + (j.due || "unknown");
       const expiry = due(body);
-      if (!expiry || (j.due && expiry !== j.due)) return;
+      if (!expiry) return;
+      // Keep the READS due date even if Amazon displays the next calendar day.
+      if (j.due && expiry !== j.due) {
+        const delta = Date.parse(expiry) - Date.parse(j.due);
+        if (delta !== 86400000) {
+          reason = "Loan dates differ. READS: " + j.due + ", Amazon: " + expiry;
+          return;
+        }
+      }
+      reason = "Cannot verify the Get Library Book button";
       const target = libraryAction();
       if (!target) return;
       reason = "BookBridge could not confirm the handoff";
@@ -646,7 +679,9 @@
       : j.phase === "loans"
         ? "BookBridge could not verify a unique Kindle button for this loan. No new loan was requested. Check the title and author."
         : j.phase === "reads" &&
-            text(document.body).includes(title + " is checked out to you until")
+            text(document.body).includes(
+              libraryTitle + " is checked out to you until",
+            )
           ? "Already borrowed. Click Read now with Kindle once to continue. Check BookBridge for the loan."
           : "BookBridge stopped here. Check your loan and sharing settings before continuing manually.";
     notice.style.cssText =

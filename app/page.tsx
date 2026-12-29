@@ -271,7 +271,7 @@ export default function Home() {
                   : shared === false
                     ? "Sharing reopened"
                     : stage === "approved"
-                      ? "Approved. Confirm checkout at the library."
+                      ? "Approval saved. No automatic delivery was requested."
                       : needsSharing(updated)
                         ? "Loan recorded. Confirm sharing after Amazon."
                         : stages[stage]),
@@ -638,7 +638,7 @@ export default function Home() {
             );
             const approve = action(
               "approved",
-              start ? "Approve & open" : "Approve",
+              start ? "Approve & open" : "Approve only",
               start ? ArrowUpRight : Check,
               true,
               start,
@@ -771,6 +771,18 @@ export default function Home() {
                     </details>
                   </section>
                 )}
+                {tab !== 3 &&
+                  !demo &&
+                  ["pending", "approved"].includes(b.stage) &&
+                  ["unknown", "missing"].includes(b.availability) && (
+                    <section className="guide">
+                      <strong>Waiting for a verified Kindle edition</strong>
+                      <p>
+                        Approval alone won’t start a loan. After a match, undo
+                        any manual approval and choose auto-delivery.
+                      </p>
+                    </section>
+                  )}
                 {tab !== 3 && !demo && canQueue(b) && (
                   <Button
                     className="queueAction"

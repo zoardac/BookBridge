@@ -93,7 +93,10 @@ export function link(b: Book) {
     "https://reads.overdrive.com/" +
     (b.media
       ? "media/" + b.media
-      : "search?query=" + encodeURIComponent(b.title))
+      : "search?query=" +
+        encodeURIComponent(
+          b.title.replace(/\s+\([^)]+ Graphic Novel #\d+\)$/i, ""),
+        ))
   );
 }
 

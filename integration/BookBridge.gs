@@ -1,4 +1,4 @@
-// Add this file alongside Kindle Requests v3.2 in the same private Apps Script.
+// Add this file alongside Kindle Requests v3.3 in the same private Apps Script.
 // No edits to your email trigger. See README for Script Properties.
 function bridgeApi_(method, body, loans) {
   const p = PropertiesService.getScriptProperties();
@@ -19,7 +19,7 @@ function bridgeApi_(method, body, loans) {
     options.payload = JSON.stringify(body);
   }
   const response = UrlFetchApp.fetch(
-    host + "/api/sync" + (loans ? "?loans=1" : ""),
+    host + "/api/sync" + (loans === "retry" ? "?unmatched=1" : loans ? "?loans=1" : ""),
     options,
   );
   if (response.getResponseCode() !== 200)
@@ -72,7 +72,7 @@ function syncBookBridge() {
       const i = parseRequest_(html) || parseRequest_(msg.getPlainBody());
       if (!i) continue;
       try {
-        const r = bridgeCatalog_(lookup_(i));
+        const r = bridgeCatalog_(lookup_(i, false, html));
         if (!r.cover) r.cover = amazonExtras_(html).cover || null;
         const source = Utilities.base64EncodeWebSafe(
           Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, key),
@@ -206,6 +206,7 @@ function checkBookBridgeWatchlist() {
         ". Errors: " +
         failed,
     );
+    retryUnmatchedBooks();
     if (failed) throw Error("Watchlist had errors. Check the execution log.");
   } finally {
     lock.releaseLock();
@@ -329,4 +330,19 @@ function checkLoanAlerts() {
   } finally {
     lock.releaseLock();
   }
+}
+
+// Recheck existing rows in place. No email scan, alerts, approvals or loans.
+function retryUnmatchedBooks() {
+  const rows = bridgeApi_("get", undefined, "retry");
+  let checked = 0;
+  for (const b of rows) {
+    if (!["pending","approved"].includes(b.stage) || !["unknown","missing"].includes(b.availability)) continue;
+    const result = lookup_(b);
+    const update = bridgeCatalog_(result);
+    const saved = bridgeApi_("patch", { id:b.id, revision:b.revision, ...update }, "retry");
+    console.log(b.title + " | " + (saved.ok ? result.status + " | " + (update.media || "no ID") : "changed, skipped"));
+    checked++;
+  }
+  console.log("Rechecked " + checked + " unmatched requests.");
 }
