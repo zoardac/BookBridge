@@ -62,27 +62,104 @@ test("Database retains decisions on replay, separates siblings and blocks public
     await db.close();
   }
 });
-test("Watchlist only alerts on a transition to available", () => {
-  let sent = 0;
+test("Watch alerts, retry, stale revisions and hourly trigger replacement", () => {
+  const props = new Map(),
+    sent = [],
+    deleted = [];
+  let status = "Waitlist",
+    stale = false,
+    offline = false,
+    hours;
+  const b = {
+    ...row,
+    id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+    availability: "waitlist",
+    revision: 0,
+  };
   const env = {
-    bridgeApi_: null,
+    LockService: {
+      getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }),
+    },
+    PropertiesService: {
+      getScriptProperties: () => ({
+        getProperty: () => "https://bookbridge-gilt.vercel.app",
+      }),
+      getUserProperties: () => ({
+        getProperty: (k) => props.get(k),
+        setProperty: (k, v) => props.set(k, v),
+        deleteProperty: (k) => props.delete(k),
+      }),
+    },
+    ScriptApp: {
+      getProjectTriggers: () =>
+        ["syncBookBridge", "checkBookBridgeWatchlist", "checkRequests"].map(
+          (name) => ({ getHandlerFunction: () => name }),
+        ),
+      newTrigger: (name) => ({
+        timeBased() {
+          assert.equal(name, "checkBookBridgeWatchlist");
+          return this;
+        },
+        everyHours(n) {
+          hours = n;
+          return this;
+        },
+        create() {},
+      }),
+      deleteTrigger: (t) => deleted.push(t.getHandlerFunction()),
+    },
     lookup_: () => ({
-      status: "Available now · Kindle Book",
+      status,
       kindle: true,
       url: "https://reads.overdrive.com/media/12",
     }),
     MailApp: {
-      sendEmail() {
-        sent++;
+      sendEmail(to, subject, body) {
+        if (offline) throw Error();
+        sent.push(body);
       },
     },
-    Session: { getEffectiveUser: () => ({ getEmail: () => "" }) },
+    Session: {
+      getEffectiveUser: () => ({ getEmail: () => "test@example.com" }),
+    },
   };
   vm.runInNewContext(readFileSync("integration/BookBridge.gs", "utf8"), env);
-  env.bridgeApi_ = (m) =>
-    m === "get" ? [row, { ...row, availability: "waitlist" }] : { ok: true };
-  env.checkBookBridgeWatchlist();
-  assert.equal(sent, 1);
+  env.bridgeApi_ = (method, patch) => {
+    if (method === "get") return [{ ...b }];
+    assert.equal(method, "patch");
+    assert.equal(patch.revision, b.revision);
+    if (stale) return { ok: false };
+    b.revision++;
+    if (patch.availability !== "unknown") b.availability = patch.availability;
+    return { ok: true };
+  };
+  env.installHourlyWatchlist();
+  assert.equal(hours, 1);
+  assert.deepEqual(deleted, ["checkBookBridgeWatchlist"]);
+  const check = env.checkBookBridgeWatchlist;
+  check();
+  status = "Available now";
+  stale = true;
+  check();
+  assert.equal(sent.length, 0);
+  stale = false;
+  check();
+  check();
+  status = "No exact match";
+  check();
+  status = "Available now";
+  check();
+  assert.equal(sent.length, 1);
+  assert(sent[0].includes("https://bookbridge-gilt.vercel.app/?watch=" + b.id));
+  status = "Waitlist";
+  check();
+  status = "Available now";
+  offline = true;
+  assert.throws(check, /errors/);
+  offline = false;
+  check();
+  check();
+  assert.equal(sent.length, 2);
 });
 test("Gmail sync sends only book fields and skips successful retries", () => {
   const props = {},

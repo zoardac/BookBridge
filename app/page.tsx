@@ -120,6 +120,18 @@ export default function Home() {
     [q, search] = useState(""),
     [closed, archive] = useState(false),
     [message, note] = useState("");
+  const [focusId, focusBook] = useState("");
+  useEffect(() => {
+    const id =
+      new URLSearchParams(location.search).get("watch") ||
+      sessionStorage.getItem("bbWatchLogin") ||
+      "";
+    sessionStorage.removeItem("bbWatchLogin");
+    if (/^[a-f0-9-]{36}$/i.test(id)) {
+      go(1);
+      focusBook(id);
+    }
+  }, []);
   async function refresh() {
     wait(true);
     error("");
@@ -156,6 +168,10 @@ export default function Home() {
     return () => data.subscription.unsubscribe();
   }, []);
   function navigate(n: number) {
+    if (focusId) {
+      focusBook("");
+      history.replaceState(history.state, "", "/");
+    }
     go(n);
     search("");
     archive(false);
@@ -257,6 +273,7 @@ export default function Home() {
         {client && (
           <Button
             onClick={async () => {
+              if (focusId) sessionStorage.setItem("bbWatchLogin", focusId);
               const { error: e } = await client.auth.signInWithOAuth({
                 provider: "google",
                 options: { redirectTo: location.origin + "/" },
@@ -277,7 +294,9 @@ export default function Home() {
   );
   const groups = [
     closed ? family.filter((b) => b.stage === "declined") : queue,
-    family.filter((b) => b.stage === "watch"),
+    family
+      .filter((b) => b.stage === "watch")
+      .sort((a, b) => Number(b.id === focusId) - Number(a.id === focusId)),
     family.filter((b) => b.loan),
     family.filter((b) => b.loan),
   ];
@@ -292,7 +311,7 @@ export default function Home() {
       (queue.some(needsSharing)
         ? " · " + queue.filter(needsSharing).length + " to share"
         : ""),
-    "Watched titles are checked daily when sync is enabled.",
+    "Hourly alerts when enabled · Up to 20 titles per check.",
     "Keep track of current loans and finished books.",
     "Estimated Amazon value of confirmed library loans, counted once per title and author.",
   ];

@@ -101,32 +101,111 @@ function syncBookBridge() {
       "Some requests failed. Pending records will retry for seven days.",
     );
 }
-function checkBookBridgeWatchlist() {
-  const rows = bridgeApi_("get");
-  for (const b of rows) {
-    const result = lookup_(b);
-    const update = bridgeCatalog_(result);
+// Only change the watch schedule. Never touch Gmail sync or Kindle Requests.
+function installHourlyWatchlist() {
+  const count = bridgeApi_("get").length;
+  const old = ScriptApp.getProjectTriggers().filter(
+    (t) => t.getHandlerFunction() === "checkBookBridgeWatchlist",
+  );
+  ScriptApp.newTrigger("checkBookBridgeWatchlist")
+    .timeBased()
+    .everyHours(1)
+    .create();
+  old.forEach((t) => ScriptApp.deleteTrigger(t));
+  console.log("Hourly Watchlist installed. Books in next batch: " + count);
+}
 
-    const saved = bridgeApi_("patch", {
-      id: b.id,
-      revision: b.revision,
-      ...update,
-    });
-    if (
-      saved.ok &&
-      update.availability === "available" &&
-      b.availability !== "available"
-    ) {
-      MailApp.sendEmail(
-        Session.getEffectiveUser().getEmail(),
-        ("Now available | " + b.title).slice(0, 145),
-        b.title +
-          " by " +
-          b.author +
-          " is listed for Kindle on Tennessee READS.\n" +
-          result.url,
-      );
+function checkBookBridgeWatchlist() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) {
+    console.log("Watchlist already running.");
+    return;
+  }
+  try {
+    const rows = bridgeApi_("get");
+    const props = PropertiesService.getUserProperties();
+    const host =
+      PropertiesService.getScriptProperties().getProperty("BOOKBRIDGE_URL");
+    let sent = 0,
+      failed = 0,
+      skipped = 0;
+    for (const b of rows) {
+      try {
+        const key = "watchAlert:" + b.id;
+        const pending = props.getProperty(key);
+        let update;
+        try {
+          update = bridgeCatalog_(lookup_(b));
+        } catch {
+          update = { availability: "unknown", media: null, cover: null };
+        }
+        // A transient catalog miss must not reset an existing availability alert.
+        if (
+          ["available", "waitlist"].includes(b.availability) &&
+          !["available", "waitlist"].includes(update.availability)
+        )
+          update.availability = "unknown";
+        const alert =
+          update.availability === "available" &&
+          (b.availability !== "available" || pending === String(b.revision));
+        // Stage a retry before saving. A stale revision never authorizes an email.
+        if (
+          alert ||
+          (update.availability === "unknown" && pending === String(b.revision))
+        )
+          props.setProperty(key, String(b.revision + 1));
+        const saved = bridgeApi_("patch", {
+          id: b.id,
+          revision: b.revision,
+          ...update,
+        });
+        if (!saved.ok) {
+          props.deleteProperty(key);
+          skipped++;
+          continue;
+        }
+        console.log(b.title + " — " + update.availability);
+        if (update.availability === "unknown") {
+          skipped++;
+          continue;
+        }
+        if (alert) {
+          const link = host + "/?watch=" + encodeURIComponent(b.id);
+          MailApp.sendEmail(
+            Session.getEffectiveUser().getEmail(),
+            ("Available on Kindle | " + b.title)
+              .replace(/[\r\n]+/g, " ")
+              .slice(0, 145),
+            b.title +
+              " by " +
+              b.author +
+              " is available on Tennessee READS.\n\n" +
+              "Review in BookBridge\n" +
+              link +
+              "\n\n" +
+              "Availability can change. Opening this link does not borrow a book or approve a purchase.",
+          );
+          sent++;
+        }
+        props.deleteProperty(key);
+      } catch {
+        failed++;
+        console.log("Could not finish watch check for " + b.title);
+      }
     }
+    console.log(
+      "Watched: " +
+        rows.length +
+        ". Alerts: " +
+        sent +
+        ". Skipped: " +
+        skipped +
+        ". Errors: " +
+        failed,
+    );
+    if (failed) throw Error("Watchlist had errors. Check the execution log.");
+  } finally {
+    lock.releaseLock();
   }
 }
 function stopBookBridge() {
@@ -144,8 +223,7 @@ function installBookBridge() {
   ScriptApp.newTrigger("syncBookBridge").timeBased().everyMinutes(15).create();
   ScriptApp.newTrigger("checkBookBridgeWatchlist")
     .timeBased()
-    .everyDays(1)
-    .atHour(8)
+    .everyHours(1)
     .create();
   syncBookBridge();
 }
