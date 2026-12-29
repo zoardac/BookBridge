@@ -1,4 +1,4 @@
-// Add this file alongside Kindle Requests v3.4 in the same private Apps Script.
+// Add this file alongside Kindle Requests v3.5 in the same private Apps Script.
 // No edits to your email trigger. See README for Script Properties.
 function bridgeApi_(method, body, loans) {
   const p = PropertiesService.getScriptProperties();
@@ -382,7 +382,7 @@ function retryUnmatchedBooks() {
     const result = lookup_({...b,...bridgeIdentifiers_(b,props)});
     const update = bridgeCatalog_(result);
     const saved = bridgeApi_("patch", { id:b.id, revision:b.revision, ...update }, "retry");
-    console.log(b.title + " | " + (saved.ok ? result.status + " | " + (update.media || "no ID") : "changed, skipped"));
+    console.log(b.title + " | " + (saved.ok ? (result.resolution || "unresolved") + " | " + result.status + " | " + (update.media || "no ID") : "changed, skipped"));
     checked++;
   }
   console.log("Rechecked " + checked + " unmatched requests.");

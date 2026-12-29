@@ -25,7 +25,7 @@ function catalog() {
       fetch(url) {
         calls.push(url);
         const page = pages.get(
-          url.includes("/search/title?isbn=") ? new URL(url).searchParams.get("isbn") : url.includes("/search?") ? "search" : url.split("/").pop(),
+          url.startsWith("https://openlibrary.org/search.json?") ? "ol-search" : url.startsWith("https://openlibrary.org/works/") ? url.match(/OL\d+W/)[0] : url.startsWith("https://www.googleapis.com/books/") ? "google-books" : url.includes("/search/title?isbn=") ? new URL(url).searchParams.get("isbn") : url.includes("/search?") ? "search" : url.split("/").pop(),
         );
         return {
           getResponseCode: () => (page ? 200 : 404),
@@ -251,4 +251,70 @@ test("Recover identifier for an existing row by its original message hash",()=>{
   assert.equal(JSON.parse(props.get("bookIdentifiers:bb_right")).asin,asin);
   assert.equal(props.has("bookIdentifiers:bb_wrong"),false);
   assert(!("stage" in updates[0]));
+});
+
+const dark={title:"The Berenstain Bears in the Dark (First Time Books)",author:"Stan Berenstain"};
+const darkId="993340",darkISBN="9780449812587";
+function darkMetadata({env,pages}) {
+  const base="The Berenstain Bears in the dark";
+  const work=(key)=>({key:"/works/"+key,title:base,author_name:["Stan Berenstain","Jan Berenstain"],author_key:["OL19823A","OL244866A"]});
+  pages.set("ol-search",JSON.stringify({numFound:2,docs:[work("OL72963W"),work("OL20655314W")]}));
+  const common={title:base,authors:[{key:"/authors/OL19823A"}],publishers:["Random House"]};
+  const print={...common,series:["First time books"],isbn_10:["0394854438"],physical_format:"Paperback"};
+  const digital={...common,notes:{value:"Electronic book."},pagination:"1 online resource",isbn_10:["0449812588"],isbn_13:[darkISBN]};
+  pages.set("OL72963W",JSON.stringify({size:1,entries:[print]}));
+  pages.set("OL20655314W",JSON.stringify({size:1,entries:[digital]}));
+  const row={...record(darkId),title:base,firstCreatorName:dark.author};
+  pages.set("search",page(row));
+  pages.set(darkISBN,identifierResults(darkISBN,row));
+  // OverDrive has a different series label than the publisher.
+  pages.set(darkId,page(row)+'<a aria-label="Search for all titles in the The Berenstain Bears series">Series</a>');
+  return {digital,print,row};
+}
+test("Unmatched Amazon series resolves by independently corroborated electronic ISBN",()=>{
+  const c=catalog();
+  darkMetadata(c);
+  const r=c.env.lookup_({...dark,child:"private child"});
+  assert.equal(r.resolution,"Open Library ISBN "+darkISBN);
+  assert.equal(c.env.bridgeCatalog_(r).media,darkId);
+  assert.equal(c.env.bridgeCatalog_(r).availability,"available");
+  assert(c.calls.includes(kids+"/search/title?isbn="+darkISBN+"&sortBy=newlyadded"));
+  assert(!c.calls.some(url=>url.includes("private")||url.includes("0394854438")));
+});
+test("Never substitute a print ISBN, different publisher, or unverified numbered volume",()=>{
+  const c=catalog(),{digital,print}=darkMetadata(c);
+  c.pages.set("OL20655314W",JSON.stringify({size:1,entries:[{...digital,publishers:["Other Publisher"]}]}));
+  assert.equal(c.env.lookup_(dark).url,undefined);
+  c.pages.set("OL20655314W",JSON.stringify({size:1,entries:[print]}));
+  assert.equal(c.env.lookup_(dark).url,undefined);
+  c.pages.set("OL20655314W",JSON.stringify({size:1,entries:[digital]}));
+  assert.equal(c.env.lookup_({...dark,title:dark.title.replace("First Time Books","First Time Books #2")}).url,undefined);
+  assert.equal(c.env.lookup_({...dark,title:dark.title.replace("First Time Books","Graphic Novel")}).url,undefined);
+});
+test("Multiple distinct ebook ISBNs or incomplete metadata stay unresolved",()=>{
+  const c=catalog(),{digital}=darkMetadata(c);
+  c.pages.set("OL20655314W",JSON.stringify({size:2,entries:[digital,{...digital,isbn_13:["9780375983245"],isbn_10:[]}]}));
+  assert.equal(c.env.lookup_(dark).url,undefined);
+  c.pages.set("OL20655314W",JSON.stringify({size:31,entries:[digital]}));
+  assert.equal(c.env.lookup_(dark).url,undefined);
+});
+test("Metadata identifier must actually resolve; explicit Amazon identifiers cannot be replaced",()=>{
+  const c=catalog(),{row}=darkMetadata(c);
+  c.pages.delete(darkISBN);
+  assert.equal(c.env.lookup_(dark).url,undefined);
+  c.pages.set(darkISBN,identifierResults(darkISBN,row));
+  c.pages.set("B012345678","<h1>We couldn't find any matches for B012345678.</h1>");
+  c.calls.length=0;
+  assert.equal(c.env.lookup_({...dark,asin:"B012345678"}).url,undefined);
+  assert(!c.calls.some(url=>url.startsWith("https://openlibrary.org")));
+});
+test("Metadata retry updates existing record, does not approve or queue",()=>{
+  const c=catalog();darkMetadata(c);
+  const calls=[];
+  c.env.bridgeApi_=(method,body)=>method==="get"?[{...dark,id:"existing",revision:5,stage:"pending",availability:"missing"}]:(calls.push(body),{ok:true});
+  c.env.retryUnmatchedBooks();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].media,darkId);
+  assert.equal(calls[0].availability,"available");
+  assert(!("stage" in calls[0]));
 });

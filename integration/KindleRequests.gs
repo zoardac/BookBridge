@@ -1,5 +1,5 @@
-// Kindle Requests v3.4 | Private Gmail project
-// Replace v3.3 in the same project. Run preview to authorize catalog reads.
+// Kindle Requests v3.5 | Private Gmail project
+// Replace v3.4 in the same project. Run preview to authorize catalog reads.
 // Existing checkRequests timers and sent history carry over. Run resendRequests
 // once if you want fresh emails for the previous seven days. No purchase actions.
 // Only book search terms and numeric edition IDs go to Tennessee READS.
@@ -253,7 +253,7 @@ function seriesMatches_(links,edition) {
       norm_(clean_(a))==='#'+edition[3]+' in series';
   });
 }
-function lookup_(item,debug,html) {
+function catalogLookup_(item,debug,html,identifierOnly) {
   const edition=graphic_(item.title);
   const suffix=edition?null:seriesSuffix_(item.title);
   const title=edition?edition[1]:suffix?suffix[1]:short_(item.title);
@@ -291,6 +291,7 @@ function lookup_(item,debug,html) {
         } catch(e) { /* identifier lookup unavailable; use verified catalog fallback */ }
       }
     }
+    if(identifierOnly && !response && !direct) return fallback('Metadata ISBN not verified');
     if(!response && !direct && pinned) {direct=pinned;resolution='known ID';}
     if(!response) response=direct?{html:'',rows:[]}:getPage_(search,debug);
     const page=response.html;
@@ -382,6 +383,123 @@ function lookup_(item,debug,html) {
     return fallback('Library lookup failed · check manually');
   }
 }
+// Metadata services receive only public title/author strings. No email or review URL.
+// Only edition-level electronic ISBNs are eligible; never use a work's ISBN list.
+function metadataJson_(url) {
+  const r=UrlFetchApp.fetch(url,{muteHttpExceptions:true,followRedirects:false});
+  if(r.getResponseCode()!==200) throw Error('Metadata HTTP '+r.getResponseCode());
+  return JSON.parse(r.getContentText());
+}
+function isbn13_(value) {
+  const id=isbn_(value);
+  if(id.length!==10) return id;
+  const root='978'+id.slice(0,9);
+  return root+((10-[...root].reduce((sum,n,i)=>sum+Number(n)*(i%2?3:1),0)%10)%10);
+}
+function metadataTitle_(item) {
+  const g=graphic_(item.title),s=g?null:seriesSuffix_(item.title);
+  return {base:g?g[1]:s?s[1]:item.title,full:item.title,suffix:g?g[2]+' Graphic Novel #'+g[3]:s?s[2]:'',
+    // Only an unnumbered collection may inherit series evidence from a matching print record.
+    collection:!!s && /\b(?:books?|collection|library|series)\b/i.test(s[2]) &&
+      !/\d|graphic|comic|manga|audio|abridged|illustrated|adapt|summary|omnibus|box set|large print|edition|chapter|board book/i.test(s[2])};
+}
+function metadataIds_(item,debug) {
+  const t=metadataTitle_(item),list=[],evidence=[];
+  const same=s=>typeof s==='string'&&[norm_(t.base),norm_(t.full)].includes(norm_(s));
+  const full=s=>typeof s==='string'&&norm_(s)===norm_(t.full);
+  const collection=s=>typeof s==='string'&&norm_(s)===norm_(t.suffix);
+  const author=s=>typeof s==='string'&&norm_(s)===norm_(item.author);
+  const strings=a=>Array.isArray(a)?a.filter(s=>typeof s==='string'):[];
+  const publishers=a=>strings(a).map(norm_).filter(Boolean);
+  const idlist=a=>[...new Set(strings(a).map(isbn13_).filter(Boolean))];
+  const add=(row)=>{ if(row.ids.length) list.push(row); };
+  let complete=true;
+  try {
+    const query='https://openlibrary.org/search.json?title='+encodeURIComponent(t.base)+'&author='+encodeURIComponent(item.author)+'&fields=key,title,author_name,author_key,edition_count&limit=12';
+    const data=metadataJson_(query);
+    if(!Array.isArray(data.docs)) throw Error('Metadata response');
+    // Search is intentionally small. Do not silently ignore possible alternate editions.
+    const works=data.docs.filter(w=>same(w.title)&&strings(w.author_name).some(author)&&/^\/works\/OL\d+W$/.test(w.key||''));
+    if(works.length>5 || Number(data.numFound||data.num_found)>12) complete=false;
+    for(const w of works.slice(0,5)) {
+      const authorKeys=strings(w.author_name).map((n,i)=>author(n)?w.author_key?.[i]:'').filter(k=>/^OL\d+A$/.test(k||''));
+      if(!authorKeys.length) continue;
+      const book=metadataJson_('https://openlibrary.org'+w.key+'/editions.json?limit=30');
+      if(!Array.isArray(book.entries)) throw Error('Edition response');
+      if(Number(book.size)>30) complete=false;
+      for(const e of book.entries) {
+        if(!same(e.title) && !same(e.full_title)) continue;
+        if(!Array.isArray(e.authors)||!e.authors.some(a=>authorKeys.some(k=>a?.key==='/authors/'+k))) continue;
+        if(Array.isArray(e.languages)&&e.languages.length&&!e.languages.some(l=>l?.key==='/languages/eng')) continue;
+        const series=strings(e.series),pub=publishers(e.publishers);
+        const exact=full(e.title)||full(e.full_title)||(t.suffix&&series.some(collection));
+        if(t.collection&&exact&&pub.length) evidence.push(...pub);
+        const format=String(e.physical_format||'');
+        const notes=typeof e.notes==='string'?e.notes:e.notes?.value||'';
+        const electronic=/^(?:e[- ]?book|electronic(?: book| resource)?|digital(?: book)?|epub|pdf|kindle(?: edition)?)$/i.test(format.trim()) ||
+          (!format && (/^electronic book\.?$/i.test(notes.trim())||/^1 online resource\b/i.test(e.pagination||'')));
+        if(!electronic) continue;
+        const ids=idlist([...strings(e.isbn_13),...strings(e.isbn_10)]);
+        add({ids,exact,pub,source:'Open Library'});
+      }
+    }
+  } catch(e) {
+    if(debug) console.log('Open Library unavailable or incomplete.');
+    complete=false;
+  }
+  // Google books is optional; unauthenticated requests have a zero quota on some networks.
+  let googleKey='';
+  try {googleKey=PropertiesService.getScriptProperties().getProperty('BOOKS_API_KEY')||'';}catch{}
+  if(googleKey) {
+    try {
+      const q='intitle:"'+t.base.replace(/"/g,'')+'" inauthor:"'+item.author.replace(/"/g,'')+'"';
+      const data=metadataJson_('https://www.googleapis.com/books/v1/volumes?q='+encodeURIComponent(q)+'&filter=ebooks&maxResults=20&key='+encodeURIComponent(googleKey));
+      if(!Array.isArray(data.items)&&data.totalItems!==0) throw Error('Google metadata response');
+      if(Number(data.totalItems)>20) complete=false;
+      for(const v of data.items||[]) {
+        const b=v.volumeInfo||{},title=b.title||'',combined=b.subtitle?title+': '+b.subtitle:title;
+        if(v.saleInfo?.isEbook!==true || !strings(b.authors).some(author)||(!same(title)&&!same(combined))) continue;
+        if(b.subtitle&&!full(title)&&!full(combined)) continue;
+        if(b.language&&b.language!=='en') continue;
+        const ids=idlist((b.industryIdentifiers||[]).filter(x=>/^ISBN_(10|13)$/.test(x.type)).map(x=>x.identifier));
+        add({ids,exact:full(title)||full(combined),pub:publishers([b.publisher]),source:'Google Books'});
+      }
+    }catch(e){if(debug)console.log('Optional Google Books lookup unavailable.');}
+  }
+  // Match exact requested edition label or a separately corroborated, unnumbered collection
+  // from the identical author/title/publisher. Never inherit format or numbered volume labels.
+  const candidates=new Map();
+  for(const r of list) {
+    if(t.suffix&&!r.exact&&!(t.collection&&r.pub.some(p=>evidence.includes(p)))) continue;
+    for(const id of r.ids) candidates.set(id,r.source);
+  }
+  if(debug) console.log('Metadata candidates: '+[...candidates.keys()].join(', ')+' | complete: '+complete);
+  return {candidates,complete};
+}
+function lookup_(item,debug,html) {
+  const result=catalogLookup_(item,debug,html);
+  const ids=requestIdentifiers_(html);
+  // A request-specific identifier or an already resolved media ID is authoritative.
+  // Do not override it with a bibliographic guess or resolve conflicting email IDs.
+  if(result.url||item.media||item.asin||item.isbn||ids.asin||ids.isbn||ids.ambiguous) return result;
+  const meta=metadataIds_(item,debug);
+  if(!meta.complete||meta.candidates.size!==1) return result;
+  const [id,source]=[...meta.candidates][0];
+  const found=catalogLookup_({...item,isbn:id},debug,undefined,true);
+  if(!found.url||!['ISBN','stored ID'].includes(found.resolution)) return result;
+  return {...found,resolution:source+' ISBN '+id};
+}
+// Read only: tests the same path as an incoming request, without supplying a known ISBN.
+function testMetadataLookup() {
+  for(const item of [
+    {title:'The Berenstain Bears in the Dark (First Time Books)',author:'Stan Berenstain'},
+    {title:'Bears in the Night (Bright & Early Books)',author:'Stan Berenstain'}
+  ]) {
+    const result=lookup_(item,true);
+    console.log(item.title+' | '+(result.resolution||'unresolved')+' | '+result.status+' | '+(result.url||'no ID'));
+  }
+}
+
 // Read-only catalog smoke test; no mail, approvals or borrowing.
 function testIdentifierLookup() {
   for(const item of [
