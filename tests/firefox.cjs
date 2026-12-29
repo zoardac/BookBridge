@@ -155,6 +155,13 @@ const due = date.toISOString().slice(0, 10);
       .replace("</h1>", "</div>")
       .replace(" (Author)", "(Author)");
     await run("redeem", wrapped, ["advance", "get"]);
+    const shifted = (days) => new Date(+date + days * 86400000)
+      .toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" });
+    await run("redeem", wrapped.replace(printed, shifted(1)), ["advance", "get"]);
+    await run("redeem", wrapped.replace(": " + printed, ":" + printed), ["advance", "get"]);
+    await run("redeem", wrapped.replace(printed, shifted(2)), ["fail"]);
+    await run("redeem", wrapped.replace(printed, shifted(-1)), ["fail"]);
+    await run("redeem", wrapped.replace(printed, ""), ["fail"]);
     await run(
       "redeem",
       wrapped.replace('id="get"', 'id="get" value="Buy Now"'),

@@ -36,7 +36,12 @@
       };
       function listener(e) {
         const result = JSON.parse(e.detail);
-        if (result.nonce === nonce) finish(result.revision ?? null);
+        if (result.nonce === nonce)
+          finish(
+            ["pickup", "confirmPickup"].includes(m.action)
+              ? result
+              : (result.revision ?? null),
+          );
       }
       const timer = setTimeout(() => finish(null), 12000);
       window.addEventListener("bb:result", listener);
@@ -47,7 +52,78 @@
       );
     });
   });
+  let enabled = false,
+    checking = false,
+    caption = "Waiting for a new approval";
+  function paintReceiver() {
+    const slot = document.querySelector("[data-bb-receiver]");
+    if (!slot) return;
+    let button = slot.querySelector("button");
+    if (!button) {
+      button = document.createElement("button");
+      button.type = "button";
+      button.style.cssText =
+        "display:block;max-width:100%;margin:0 0 14px;border:1px solid #a9c9bd;border-radius:10px;padding:9px 14px;cursor:pointer;color:#10594e;font-weight:600;background:#eff8f2";
+      button.onclick = async (e) => {
+        if (!e.isTrusted) return;
+        if (
+          !enabled &&
+          !window.confirm(
+            "Enable automatic delivery in this Firefox profile? While BookBridge is open, new mobile approvals can start real 21-day loans and share them with Orri. Check that READS and Amazon are signed into your accounts.",
+          )
+        )
+          return;
+        await browser.storage.local.set({ autoDelivery: !enabled });
+      };
+      slot.append(button);
+    }
+    const label = enabled
+      ? "Auto-delivery on · " + caption + " · Turn off"
+      : "Enable auto-delivery on this Mac";
+    if (button.textContent !== label) button.textContent = label;
+  }
+  async function poll() {
+    if (!enabled || checking || !document.querySelector("[data-bb-receiver]"))
+      return;
+    checking = true;
+    try {
+      const state = await send({ op: "poll" });
+      if (state !== "standby")
+        caption =
+          {
+            waiting: "Watching for approvals",
+            active: "Delivery in progress",
+            paused: "Check Requests before resuming",
+            unavailable: "Check sign-in or connection",
+          }[state] || "Waiting for approvals";
+      if (state === "paused")
+        status(
+          "Approval saved. Check your READS loans and refresh BookBridge before continuing.",
+          false,
+        );
+    } catch {
+      caption = "Reload BookBridge to reconnect";
+    } finally {
+      checking = false;
+      paintReceiver();
+    }
+  }
+  function configure(active) {
+    enabled = active === true;
+    caption = "Waiting for approvals";
+    paintReceiver();
+    if (enabled) void poll();
+  }
+  browser.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.autoDelivery)
+      configure(changes.autoDelivery.newValue);
+  });
+  browser.storage.local
+    .get("autoDelivery")
+    .then((v) => configure(v.autoDelivery));
+  setInterval(poll, 60000);
   function render() {
+    paintReceiver();
     for (const slot of document.querySelectorAll("[data-delivery]")) {
       const book = JSON.parse(slot.dataset.delivery);
       const share = book.stage === "borrowed";

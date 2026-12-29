@@ -1,5 +1,5 @@
-// Kindle Requests v3.3 | Private Gmail project
-// Replace v3.2 in the same project. Run preview to authorize catalog reads.
+// Kindle Requests v3.4 | Private Gmail project
+// Replace v3.3 in the same project. Run preview to authorize catalog reads.
 // Existing checkRequests timers and sent history carry over. Run resendRequests
 // once if you want fresh emails for the previous seven days. No purchase actions.
 // Only book search terms and numeric edition IDs go to Tennessee READS.
@@ -97,6 +97,7 @@ function parseRequest_(source) {
 }
 
 const ROOT_ = 'https://reads.overdrive.com';
+const READS_KIDS_ = ROOT_+'/reads-hendersonville/kids';
 function short_(s) {
   return s.replace(/:\s+.{50,}$/, '').trim() || s;
 }
@@ -148,6 +149,7 @@ function records_(raw) {
         const creator=obj.firstCreatorName || (obj.creators && obj.creators[0] && obj.creators[0].name);
         const formats=Array.isArray(obj.formats)?obj.formats.map(f=>f && (f.id||f.name||f)):[];
         out.push({id,type,title:clean_(obj.title),author:typeof creator==='string'?clean_(creator):'',
+          formatsKnown:formats.length>0,
           kindle:formats.some(f=>/^(ebook-kindle|Kindle Book)$/i.test(String(f))),
           available:obj.isAvailable,hold:obj.isHoldable || obj.availableCopies===0 && obj.ownedCopies>0 && obj.isHoldable!==false});
       } else if(token==='"title"' && stack.length) stack[stack.length-1].title=true;
@@ -180,15 +182,61 @@ function getPage_(url,debug) {
     possibleChallenge:/captcha|just a moment|access denied/i.test(clean_(html).slice(0,400))}));
   return {html,rows};
 }
-// A product ID can identify a previously verified mapping, never a READS URL.
-function requestAsin_(html) {
-  const ids=new Set();
-  for(const a of (html||'').match(/<a\s[^>]*>/gi)||[]) {
-    const url=attr_(a,'href');
-    const m=url.match(/^https:\/\/(?:www\.)?amazon\.com\/(?:[^/?#]+\/)?(?:dp|gp\/product)\/([A-Z0-9]{10})(?:[/?#]|$)/i);
-    if(m) ids.add(m[1].toUpperCase());
+// Extract only public book identifiers. Never fetch request/review links or log URLs.
+function isbn_(value) {
+  const x=String(value||'').replace(/[\s-]/g,'').toUpperCase();
+  if(/^97[89]\d{10}$/.test(x) &&
+     [...x].reduce((sum,n,i)=>sum+Number(n)*(i%2?3:1),0)%10===0) return x;
+  if(/^\d{9}[\dX]$/.test(x) &&
+     [...x].reduce((sum,n,i)=>sum+(n==='X'?10:Number(n))*(10-i),0)%11===0) return x;
+  return '';
+}
+function requestIdentifiers_(html) {
+  const asins=new Set(),isbns=new Set();
+  const addAsin=x=>{if(/^[A-Z0-9]{10}$/i.test(x||'')) asins.add(x.toUpperCase());};
+  const addIsbn=x=>{const n=isbn_(x);if(n) isbns.add(n);};
+  const decode=x=>{try{return decodeURIComponent(x);}catch{return x;}};
+  function inspect(url,depth) {
+    if(!/^https:\/\/(?:[a-z0-9-]+\.)*amazon\.com(?:\/|$)/i.test(url)) return;
+    const path=url.split(/[?#]/)[0];
+    const m=path.match(/\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})(?:\/|$)/i);
+    if(m) addAsin(m[1]);
+    for(const pair of (url.split('?')[1]||'').split('#')[0].split('&')) {
+      const eq=pair.indexOf('=');
+      if(eq<0) continue;
+      const k=decode(pair.slice(0,eq)).toLowerCase(),v=decode(pair.slice(eq+1));
+      if(/^(?:asin|productasin|itemasin|contentasin|bookasin)$/.test(k)) addAsin(v);
+      if(/^(?:isbn|eisbn|isbn13|isbn10)$/.test(k)) addIsbn(v);
+      // Decode an explicit nested Amazon product URL locally; do not follow redirects.
+      if(depth===0 && /^(?:url|u|redirect|target|destination)$/.test(k)) inspect(v,1);
+    }
   }
-  return ids.size===1 ? [...ids][0] : '';
+  for(const tag of (html||'').match(/<a\s[^>]*>/gi)||[]) {
+    inspect(attr_(tag,'href'),0);
+    addAsin(attr_(tag,'data-asin'));
+  }
+  const plain=clean_(String(html||'').replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi,' '));
+  for(const m of plain.matchAll(/\bASIN\s*:\s*([A-Z0-9]{10})\b/gi)) addAsin(m[1]);
+  for(const m of plain.matchAll(/\b(?:e-?ISBN|ISBN(?:-1[03])?)\s*:\s*([\dX-]{10,17})(?![\dX-])/gi)) addIsbn(m[1]);
+  return {asin:asins.size===1?[...asins][0]:'',isbn:isbns.size===1?[...isbns][0]:'',
+    ambiguous:asins.size>1||isbns.size>1};
+}
+function requestAsin_(html) {return requestIdentifiers_(html).asin;}
+function identifierSearch_(id) {
+  // The public Advanced Search ISBN field also accepts Kindle ASINs.
+  return READS_KIDS_+'/search/title?isbn='+encodeURIComponent(id)+'&sortBy=newlyadded';
+}
+function seriesSuffix_(value) {
+  return value.match(/^(.+?)\s+\(([^()]+)\)$/);
+}
+function collectionMatches_(links,suffix) {
+  const expected=norm_(suffix);
+  return links.some(a=>{
+    const m=attr_(a,'aria-label').match(/^Search for all titles in the (.+?) series\.?$/i);
+    if(!m) return false;
+    const actual=norm_(m[1]);
+    return actual===expected||actual.startsWith(expected+': ');
+  });
 }
 function graphic_(value) {
   return value.match(/^(.+?)\s+\((.+?)\s+Graphic Novel\s+#(\d+)\)$/i);
@@ -207,23 +255,44 @@ function seriesMatches_(links,edition) {
 }
 function lookup_(item,debug,html) {
   const edition=graphic_(item.title);
-  const title=edition?edition[1]:short_(item.title);
+  const suffix=edition?null:seriesSuffix_(item.title);
+  const title=edition?edition[1]:suffix?suffix[1]:short_(item.title);
   // Verified against the Hendersonville detail page. Never cache inventory.
   const pinned=norm_(item.title)==='i survived the great molasses flood, 1919 (i survived graphic novel #11)' &&
     norm_(item.author)==='lauren tarshis' ? '10643816' : '';
-  const asin=requestAsin_(html);
-  const key=asin && 'edition:'+asin;
+  const extracted=requestIdentifiers_(html);
+  const asin=/^[A-Z0-9]{10}$/.test(item.asin||'')?item.asin:extracted.ambiguous?'':extracted.asin;
+  const isbn=isbn_(item.isbn)||(extracted.ambiguous?'':extracted.isbn);
+  const identifier=asin||isbn;
+  const key=identifier && 'verifiedEdition:'+identifier;
   const props=key && PropertiesService.getUserProperties();
   const identity=JSON.stringify([norm_(item.title),norm_(item.author)]);
   let cached;
   try { cached=key && JSON.parse(props.getProperty(key)||'null'); } catch {}
-  const known=pinned || item.media || (cached && cached.identity===identity && cached.id);
-  const direct=/^\d{1,16}$/.test(known||'') ? String(known) : '';
-  const search=ROOT_+'/search?query='+encodeURIComponent(title).replace(/%20/g,'+').replace(/'/g,'%27');
+  const known=item.media || (!debug && cached && cached.identity===identity && cached.id);
+  let direct=/^\d{1,16}$/.test(known||'') ? String(known) : '';
+  const search=READS_KIDS_+'/search?query='+encodeURIComponent(title).replace(/%20/g,'+').replace(/'/g,'%27');
   const fallback=status=>({search,status});
   const matches=s=>[norm_(title),norm_(item.title)].includes(norm_(s));
   try {
-    const response=direct?{html:'',rows:[]}:getPage_(search,debug);
+    let response,exact='',rejectedIdentifier=false,resolution=direct?'stored ID':'title';
+    if(!direct && !extracted.ambiguous) {
+      for(const id of [...new Set([asin,isbn].filter(Boolean))]) {
+        try {
+          const candidate=getPage_(identifierSearch_(id),debug);
+          // Validate that the server actually applied the identifier filter.
+          const heading=(candidate.html.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/gi)||[]).map(clean_);
+          if(heading.some(h=>/Showing\s+1\s*[-–]\s*1\s+of\s+1\s+result\b/i.test(h)&&h.includes(id))) {
+            response=candidate; exact=id; resolution=id===asin?'ASIN':'ISBN'; break;
+          }
+          if(heading.some(h=>/couldn.t find any matches|no results/i.test(h)&&h.includes(id))) rejectedIdentifier=true;
+          if(heading.some(h=>/Showing\s+\d+\s*[-–]\s*\d+\s+of\s+([2-9]|\d{2,})\s+results?\b/i.test(h)&&h.includes(id)))
+            return fallback('Multiple identifier matches · review manually');
+        } catch(e) { /* identifier lookup unavailable; use verified catalog fallback */ }
+      }
+    }
+    if(!response && !direct && pinned) {direct=pinned;resolution='known ID';}
+    if(!response) response=direct?{html:'',rows:[]}:getPage_(search,debug);
     const page=response.html;
     const ids=new Set(direct?[direct]:[]);
     let count=0;
@@ -232,7 +301,7 @@ function lookup_(item,debug,html) {
       if(row.type==='ebook' && matches(row.title) && (!row.author || same(row))) ids.add(row.id);
     }
     for(const a of page.match(/<a\s[^>]*>/gi)||[]) {
-      const m=attr_(a,'href').match(/^\/(?:reads-hendersonville\/(?:kids|content)\/|library\/kids\/)?media\/(\d+)(?:[?#].*)?$/);
+      const m=attr_(a,'href').replace(/^https:\/\/reads\.overdrive\.com/i,'').match(/^\/(?:reads-hendersonville\/(?:kids|content)\/|library\/kids\/)?media\/(\d+)(?:[?#].*)?$/);
       if(!m) continue;
       const type=attr_(a,'data-type').toLowerCase();
       const label=attr_(a,'aria-label');
@@ -240,13 +309,15 @@ function lookup_(item,debug,html) {
         count++;
         if(type==='ebook' && matches(attr_(a,'data-title'))) ids.add(m[1]);
       } else if(/ ebook$/i.test(label) && [title,item.title].some(s=>
-        norm_(label).startsWith(norm_(s+' by '+item.author)+' '))) ids.add(m[1]);
+        norm_(label).startsWith(norm_(s+' by '+item.author)+' ') ||
+        norm_(label)===norm_(s+' - ebook'))) ids.add(m[1]);
     }
+    if(exact && ids.size!==1) return fallback('Could not verify unique identifier result');
     if(ids.size>5) return fallback('Multiple editions · review search results');
     const found=[];
     for(const id of ids) {
       const url=ROOT_+'/media/'+id;
-      const data=getPage_(url,debug);
+      const data=getPage_(READS_KIDS_+'/media/'+id,debug);
       const detail=data.html;
       if(data.rows.some(row=>row.id===id && (row.type!=="ebook" || !matches(row.title) || (row.author && !same(row))))) continue;
       let verified=data.rows.concat(response.rows).find(row=>row.id===id && same(row));
@@ -254,7 +325,7 @@ function lookup_(item,debug,html) {
       // Inventory from search is usable only for the very same edition.
       if(direct && (!verified || typeof verified.available!=='boolean') && !/TitleActionButton/.test(detail)) {
         try {
-          verified=getPage_(search,debug).rows.find(row=>row.id===id && same(row)) || verified;
+          verified=getPage_(identifier?identifierSearch_(identifier):search,debug).rows.find(row=>row.id===id && same(row)) || verified;
         } catch {}
       }
       const headings=detail.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/gi)||[];
@@ -263,47 +334,62 @@ function lookup_(item,debug,html) {
       const creators=links.filter(a=>/TitleDetailsHeading-creatorLink|Search for all titles by/i.test(a));
       if(edition && !seriesMatches_(links,edition) &&
          (!pinned || links.some(a=>/^#\d+ in the .+ series/i.test(attr_(a,'aria-label'))))) continue;
+      if(suffix && !exact && !direct && !collectionMatches_(links,suffix[2]) &&
+         !(h && norm_(clean_(h))===norm_(item.title)) &&
+         !(verified && norm_(verified.title)===norm_(item.title))) continue;
       if(!edition && links.some(a=>/graphic novel series/i.test(attr_(a,'aria-label'))) &&
          !/graphic novel/i.test(item.title)) continue;
       if(!h && headings.some(x=>/TitleDetailsHeading-title/.test(x))) continue;
       if(creators.length && !creators.some(a=>norm_(clean_(a))===norm_(item.author))) continue;
       if(!h || !creators.length) {
         if(!verified) return fallback('Could not verify title and author');
-        const status=!verified.kindle?'Kindle format unverified':
+        const status=!verified.kindle?(verified.formatsKnown?'Kindle format not listed':'Kindle format unverified'):
           verified.available===true?'Available now · Kindle Book':
           verified.available===false && verified.hold?'Waitlist · Kindle Book':'Kindle Book · availability unverified';
-        found.push({url,search,status,kindle:verified.kindle});
+        found.push({url,search,status,kindle:verified.kindle,resolution});
         continue;
       }
       if(!matches(clean_(h)) || !creators.some(a=>norm_(clean_(a))===norm_(item.author))) continue;
       const formats=(detail.match(/<h3\b[^>]*>[\s\S]*?<\/h3>/gi)||[])
         .filter(x=>x.includes('TitleDetails-formatHeading')).map(clean_);
       const kindle=formats.includes('Kindle Book') || Boolean(verified && verified.kindle);
-      const action=links.find(a=>attr_(a,'data-media-id')===id &&
+      const actions=links.concat(detail.match(/<button\b[^>]*>[\s\S]*?<\/button>/gi)||[]);
+      const action=actions.find(a=>attr_(a,'data-media-id')===id &&
         attr_(a,'data-type')==='ebook' && /TitleActionButton/.test(a));
       const button=action ? clean_(action) : verified && verified.available===true?'Borrow':
         verified && verified.available===false && verified.hold?'Place a hold':'';
-      const status=!kindle ? (formats.length?'Kindle format not listed':'Kindle format unverified') :
+      const status=!kindle ? (formats.length||verified?.formatsKnown?'Kindle format not listed':'Kindle format unverified') :
         /^borrow$/i.test(button)?'Available now · Kindle Book':
         /^place (a )?hold$/i.test(button)?'Waitlist · Kindle Book':'Kindle Book · availability unverified';
       const img=(detail.match(/<img\b[^>]*>/gi)||[]).find(x=>attr_(x,'alt').startsWith('Cover image for'));
       const cover=img ? attr_(img,'src') : '';
-      found.push({url,search,status,kindle,cover:/^https:\/\/img\d+\.od-cdn\.com\//.test(cover)?cover:''});
+      found.push({url,search,status,kindle,resolution,cover:/^https:\/\/img\d+\.od-cdn\.com\//.test(cover)?cover:''});
     }
     if(found.length===1) {
       const result=found[0];
-      if(key && !debug && result.kindle && /^(Available now|Waitlist)/.test(result.status))
-        props.setProperty(key,JSON.stringify({identity,id:result.url.split('/').pop()}));
+      // A definite identifier miss must not silently authorize a different Kindle edition.
+      if(rejectedIdentifier && !exact && !direct && result.kindle) return fallback('Identifier not found · verify edition manually');
+      if(key && exact && !debug && result.url && /^(Available now|Waitlist|Kindle format not listed|Kindle Book)/.test(result.status))
+        props.setProperty('verifiedEdition:'+exact,JSON.stringify({identity,id:result.url.split('/').pop()}));
       return result;
     }
     if(found.length>1) {
-      const k=found.filter(x=>x.kindle);
-      return !edition && k.length===1?k[0]:fallback('Multiple editions · review search results');
+      return fallback('Multiple editions · review search results');
     }
-    return fallback(count || ids.size || response.rows.length && /Showing [0-9]|results for/i.test(clean_(page)) ? 'No exact ebook match on first results page' : 'Could not verify catalog results');
+    return fallback(exact?'Could not verify exact identifier edition':count || ids.size || response.rows.length && /Showing [0-9]|results for/i.test(clean_(page)) ? 'No exact ebook match on first results page' : 'Could not verify catalog results');
   } catch(e) {
     console.log('Catalog lookup failed: '+(/^HTTP [0-9]+$/.test(e.message)?e.message:'fetch or parse error'));
     return fallback('Library lookup failed · check manually');
+  }
+}
+// Read-only catalog smoke test; no mail, approvals or borrowing.
+function testIdentifierLookup() {
+  for(const item of [
+    {title:'The Firefly Code',author:'Megan Frazer Blakemore',asin:'B01D1RUMVU'},
+    {title:'Bears in the Night (Bright & Early Books)',author:'Stan Berenstain',isbn:'9780375983245'}
+  ]) {
+    const result=lookup_(item,true);
+    console.log(item.title+' | '+(result.resolution||'unresolved')+' | '+result.status+' | '+(result.url||'no ID'));
   }
 }
 function review_(i,r) {
@@ -341,7 +427,7 @@ function state_(r) {
     return {label:'Available now',bg:'#ddf5e7',fg:'#135536',action:'Borrow from library'};
   if (r.url && r.kindle && /^Waitlist/.test(r.status))
     return {label:'Waitlist',bg:'#fff1d1',fg:'#754400',action:'View hold options'};
-  return {label:/^No exact/.test(r.status)?'No exact match':'Check library',
+  return {label:/^Kindle format not listed/.test(r.status)?'Not Kindle compatible':/^No exact/.test(r.status)?'No exact match':'Check library',
     bg:'#eef0f3',fg:'#3c4757',action:r.url?'Check ebook details':'Search Tennessee READS'};
 }
 function card_(i,r) {

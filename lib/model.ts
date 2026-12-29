@@ -95,7 +95,7 @@ export function link(b: Book) {
       ? "media/" + b.media
       : "search?query=" +
         encodeURIComponent(
-          b.title.replace(/\s+\([^)]+ Graphic Novel #\d+\)$/i, ""),
+          b.title.replace(/\s+\([^()]+\)$/, ""),
         ))
   );
 }

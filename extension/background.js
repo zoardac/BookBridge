@@ -37,6 +37,65 @@ async function launchTab(j, phase, url) {
   await save(j);
   await tabs.update(j.tab, { url });
 }
+// Called only by the dashboard content script. Never accept a title, profile,
+// or library URL from a DOM event for automatic delivery.
+async function pickup(home) {
+  if (!(await browser.storage.local.get("autoDelivery")).autoDelivery)
+    return "off";
+  const now = Date.now();
+  const { lastPoll } = await store.get("lastPoll");
+  if (lastPoll && now - lastPoll < 45000) return "standby";
+  await store.set({ lastPoll: now });
+  const request = await tabs.sendMessage(home, {
+    op: "save",
+    action: "pickup",
+  });
+  if (request?.empty) return "waiting";
+  if (
+    !/^[a-f0-9-]{36}$/i.test(request?.ticket || "") ||
+    !Number.isSafeInteger(request.revision)
+  )
+    return "unavailable";
+  if (!(await browser.storage.local.get("autoDelivery")).autoDelivery)
+    return "off";
+  const res = await fetch(app + "/api/dispatch", {
+    method: "POST",
+    credentials: "omit",
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(12000),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ticket: request.ticket,
+      revision: request.revision,
+    }),
+  });
+  if (res.status === 409) return "waiting";
+  if (!res.ok) return "unavailable";
+  const book = await res.json();
+  if (
+    book.stage !== "approved" ||
+    book.child !== "Orri" ||
+    !book.title?.trim() ||
+    !book.author?.trim() ||
+    !/^\d{1,16}$/.test(book.media) ||
+    book.revision !== request.revision + 1 ||
+    !/^[a-f0-9-]{36}$/i.test(book.id)
+  )
+    return "paused";
+  const ack = await tabs.sendMessage(home, {
+    op: "save",
+    action: "confirmPickup",
+    id: book.id,
+    revision: book.revision,
+  });
+  if (
+    !ack?.confirmed ||
+    !(await browser.storage.local.get("autoDelivery")).autoDelivery
+  )
+    return "paused";
+  return book;
+}
 async function handle(m, s) {
   let j = await read();
   if (j && Date.now() >= j.until) {
@@ -51,10 +110,13 @@ async function handle(m, s) {
     if (url.origin === app) {
       if (m.op === "stop" && j?.home === id)
         return end(j, "Stopped. Check any loan already made.");
-      if (m.op !== "start") return;
+      const automatic = m.op === "poll";
+      if (automatic && j) return "active";
+      if (!automatic && m.op !== "start") return;
       if (j)
         return "Another delivery is in progress. Keep the original dashboard open.";
-      const b = m.b;
+      const b = automatic ? await pickup(id) : m.b;
+      if (automatic && typeof b === "string") return b;
       if (
         b.child !== "Orri" ||
         !b.title?.trim() ||
@@ -84,7 +146,7 @@ async function handle(m, s) {
         );
       }
       await tell(j, "In progress. Leave these tabs open.");
-      return;
+      return automatic ? "active" : undefined;
     }
     if (!j) return;
     const phase = j.phase;
@@ -226,7 +288,7 @@ async function handle(m, s) {
         j,
         "Could not continue. Check the loan and refresh BookBridge before retrying.",
       );
-    return false;
+    return m.op === "poll" ? "unavailable" : false;
   }
 }
 // Serialize handoffs so a newly opened tab cannot duplicate a checkout.

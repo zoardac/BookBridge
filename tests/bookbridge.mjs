@@ -184,6 +184,7 @@ test("Gmail sync sends only book fields and skips successful retries", () => {
       base64EncodeWebSafe: () => "opaque",
       computeDigest: () => [],
     },
+    requestIdentifiers_: () => ({ asin: "", isbn: "" }),
     parseRequest_: () => ({ ...row, price: "$10.99", review: "token" }),
     short_: (x) => x,
     amazonExtras_: () => ({}),

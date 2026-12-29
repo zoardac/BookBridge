@@ -1,4 +1,4 @@
-// Add this file alongside Kindle Requests v3.3 in the same private Apps Script.
+// Add this file alongside Kindle Requests v3.4 in the same private Apps Script.
 // No edits to your email trigger. See README for Script Properties.
 function bridgeApi_(method, body, loans) {
   const p = PropertiesService.getScriptProperties();
@@ -42,6 +42,42 @@ function bridgeCatalog_(r) {
             : "unknown";
   return { availability, media: id ? id[1] : null, cover: r.cover || null };
 }
+// Stable hashed source connects a row to its original request, without storing
+// message IDs, private Amazon links or email bodies in Supabase.
+function bridgeSource_(msg) {
+  return Utilities.base64EncodeWebSafe(
+    Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, "bb_" + msg.getId()),
+  ).replace(/=+$/, "");
+}
+function bridgeRemember_(props, source, ids) {
+  if (!ids || ids.ambiguous || !(ids.asin || ids.isbn)) return;
+  props.setProperty("bookIdentifiers:" + source, JSON.stringify({asin:ids.asin||"",isbn:ids.isbn||""}));
+}
+function bridgeIdentifiers_(b, props) {
+  if (!b.source) return {};
+  try {
+    const stored=props.getProperty("bookIdentifiers:"+b.source);
+    if (stored) return JSON.parse(stored);
+  } catch {}
+  return {};
+}
+// One pass, only when a recheck needs a recent original email. Extract IDs
+// from the same message hash, never from a similarly titled request.
+function bridgeRecoverIdentifiers_(rows, props) {
+  const wanted=new Set(rows.filter(b=>b.source&&!b.media&&!props.getProperty("bookIdentifiers:"+b.source)).map(b=>b.source));
+  if(!wanted.size) return;
+  for(const t of GmailApp.search('newer_than:7d from:amazon.com "has requested a download"',0,100)) {
+    for(const msg of t.getMessages()) {
+      const source=bridgeSource_(msg);
+      if(!wanted.has(source)) continue;
+      const from=msg.getFrom().trim();
+      if(!/^[^@\s<>]+@(?:[\w-]+\.)*amazon\.com$/i.test((from.match(/<([^<>]+)>$/)||[null,from])[1])) continue;
+      bridgeRemember_(props,source,requestIdentifiers_(msg.getBody()));
+      wanted.delete(source);
+      if(!wanted.size) return;
+    }
+  }
+}
 function syncBookBridge() {
   const props = PropertiesService.getUserProperties();
   const now = Date.now(),
@@ -72,15 +108,17 @@ function syncBookBridge() {
       const i = parseRequest_(html) || parseRequest_(msg.getPlainBody());
       if (!i) continue;
       try {
-        const r = bridgeCatalog_(lookup_(i, false, html));
+        const source = bridgeSource_(msg);
+        const ids = requestIdentifiers_(html);
+        bridgeRemember_(props, source, ids);
+        const result=lookup_(i,false,html);
+        const r = bridgeCatalog_(result);
         if (!r.cover) r.cover = amazonExtras_(html).cover || null;
-        const source = Utilities.base64EncodeWebSafe(
-          Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, key),
-        ).replace(/=+$/, "");
+        console.log(i.title+" | ASIN: "+(ids.asin||"not present")+" | ISBN: "+(ids.isbn||"not present")+" | "+(result.resolution||"unresolved")+" | "+(r.media||"no media ID")+" | "+r.availability);
         const cents = Math.round(Number(i.price.replace(/[^0-9.]/g, "")) * 100);
         bridgeApi_("post", {
           source,
-          title: short_(i.title),
+          title: i.title,
           author: i.author,
           child: i.child || "Reader",
           cents,
@@ -127,6 +165,7 @@ function checkBookBridgeWatchlist() {
   try {
     const rows = bridgeApi_("get");
     const props = PropertiesService.getUserProperties();
+    bridgeRecoverIdentifiers_(rows, props);
     const host =
       PropertiesService.getScriptProperties().getProperty("BOOKBRIDGE_URL");
     let sent = 0,
@@ -138,7 +177,7 @@ function checkBookBridgeWatchlist() {
         const pending = props.getProperty(key);
         let update;
         try {
-          update = bridgeCatalog_(lookup_(b));
+          update = bridgeCatalog_(lookup_({...b,...bridgeIdentifiers_(b,props)}));
         } catch {
           update = { availability: "unknown", media: null, cover: null };
         }
@@ -335,14 +374,32 @@ function checkLoanAlerts() {
 // Recheck existing rows in place. No email scan, alerts, approvals or loans.
 function retryUnmatchedBooks() {
   const rows = bridgeApi_("get", undefined, "retry");
+  const props=PropertiesService.getUserProperties();
+  bridgeRecoverIdentifiers_(rows,props);
   let checked = 0;
   for (const b of rows) {
     if (!["pending","approved"].includes(b.stage) || !["unknown","missing"].includes(b.availability)) continue;
-    const result = lookup_(b);
+    const result = lookup_({...b,...bridgeIdentifiers_(b,props)});
     const update = bridgeCatalog_(result);
     const saved = bridgeApi_("patch", { id:b.id, revision:b.revision, ...update }, "retry");
     console.log(b.title + " | " + (saved.ok ? result.status + " | " + (update.media || "no ID") : "changed, skipped"));
     checked++;
   }
   console.log("Rechecked " + checked + " unmatched requests.");
+}
+
+function inspectBookIdentifiers() {
+  let count=0;
+  for(const t of GmailApp.search('newer_than:7d from:amazon.com "has requested a download"',0,20)) {
+    for(const msg of t.getMessages().reverse()) {
+      const from=msg.getFrom().trim();
+      if(!/^[^@\s<>]+@(?:[\w-]+\.)*amazon\.com$/i.test((from.match(/<([^<>]+)>$/)||[null,from])[1])) continue;
+      const html=msg.getBody(),item=parseRequest_(html);
+      if(!item) continue;
+      const ids=requestIdentifiers_(html);
+      console.log(item.title+" | ASIN: "+(ids.asin||"not present")+" | ISBN: "+(ids.isbn||"not present")+(ids.ambiguous?" | ambiguous IDs":""));
+      if(++count>=10) return;
+    }
+  }
+  if(!count) console.log("No recent request messages recognized.");
 }

@@ -13,7 +13,7 @@ export async function GET(r: Request) {
   if (new URL(r.url).searchParams.get("unmatched") === "1") {
     const { data, error } = await db()
       .from("books")
-      .select("id,title,author,availability,revision,stage,media")
+      .select("id,source,title,author,availability,revision,stage,media")
       .in("stage", ["pending", "approved"])
       .in("availability", ["unknown", "missing"])
       .is("loan", null)
@@ -34,7 +34,7 @@ export async function GET(r: Request) {
   }
   const { data, error } = await db()
     .from("books")
-    .select("id,title,author,availability,revision,child,cents,media")
+    .select("id,source,title,author,availability,revision,child,cents,media")
     .eq("stage", "watch")
     .order("checked")
     .limit(20);
@@ -51,7 +51,7 @@ export async function PATCH(r: Request) {
     const { data, error } = await db()
       .from("books")
       .update({
-        ...(["available", "waitlist"].includes(availability)
+        ...(media
           ? { availability, media, cover: cover || undefined }
           : {}),
         checked: new Date().toISOString(),
@@ -72,9 +72,13 @@ export async function PATCH(r: Request) {
   const { data, error } = await db()
     .from("books")
     .update({
-      ...(availability === "unknown"
-        ? {}
-        : { availability, media, cover: cover || undefined }),
+      ...(media
+        ? {
+            ...(availability === "unknown" ? {} : { availability }),
+            media,
+            cover: cover || undefined,
+          }
+        : {}),
       checked: new Date().toISOString(),
       revision: revision + 1,
     })

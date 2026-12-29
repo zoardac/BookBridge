@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { link } from "../lib/model.ts";
 const root = "https://reads.overdrive.com";
+const kids=root+"/reads-hendersonville/kids";
 const title = "I Survived the Great Molasses Flood, 1919";
 const author = "Lauren Tarshis";
 const request = { title: title + " (I Survived Graphic Novel #11)", author };
@@ -24,7 +25,7 @@ function catalog() {
       fetch(url) {
         calls.push(url);
         const page = pages.get(
-          url.includes("/search?") ? "search" : url.split("/").pop(),
+          url.includes("/search/title?isbn=") ? new URL(url).searchParams.get("isbn") : url.includes("/search?") ? "search" : url.split("/").pop(),
         );
         return {
           getResponseCode: () => (page ? 200 : 404),
@@ -50,6 +51,7 @@ const record = (id, available = true, type = "ebook") => ({
   isHoldable: true,
 });
 const page = (...items) => "<script>" + JSON.stringify(items) + "</script>";
+const identifierResults=(id,...rows)=>'<h1>Showing 1-1 of 1 result for “'+id+'”</h1>'+page(...rows);
 const series = (n) =>
   '<a href="/search/seriesId?query=1793531" aria-label="#' +
   n +
@@ -63,7 +65,7 @@ test("Known ID reads current inventory and preserves exact Amazon edition", () =
     env.bridgeCatalog_(env.lookup_(request)).availability,
     "available",
   );
-  assert.deepEqual(calls, [root + "/media/" + graphic]);
+  assert.deepEqual(calls, [kids + "/media/" + graphic]);
   pages.set(graphic, page(record(graphic, false)) + series(11));
   assert.equal(
     env.bridgeCatalog_(env.lookup_(request)).availability,
@@ -107,11 +109,13 @@ test("Unmapped volume needs matching series and number, then reuses ASIN mapping
   pages.set("13", page(record("13")));
   assert.equal(env.lookup_(b).url, undefined);
   pages.set("12", page(record("12")) + series(12));
+  pages.set("B012345678", identifierResults("B012345678", record("12")));
+  calls.length=0;
   assert.equal(env.lookup_(b, false, html).url, root + "/media/12");
-  assert(!calls[0].includes("Graphic"));
+  assert(calls[0].includes("isbn=B012345678"));
   calls.length = 0;
   env.lookup_(b, false, html);
-  assert.deepEqual(calls, [root + "/media/12"]);
+  assert.deepEqual(calls, [kids + "/media/12"]);
   assert.equal(
     env.requestAsin_(html + html.replace("B012345678", "B099999999")),
     "",
@@ -164,4 +168,87 @@ test("Firefox uses the short READS title only with the graphic media ID, preserv
     assert.equal(env.result.libraryTitle, title.toLowerCase());
     assert.equal(env.result.ok, media === graphic);
   }
+});
+
+test("ASIN is resolved through public Advanced Search, not text search",()=>{
+  const {env,pages,calls}=catalog();
+  const id="2640556", asin="B01D1RUMVU";
+  const b={title:"The Firefly Code",author:"Megan Frazer Blakemore"};
+  const row={...record(id),title:b.title,firstCreatorName:b.author};
+  const email='<a href="https://www.amazon.com/gp/r.html?U='+encodeURIComponent('https://www.amazon.com/dp/'+asin)+'&amp;C=private">Review</a>';
+  assert.equal(env.requestAsin_(email),asin);
+  pages.set(asin,identifierResults(asin,row));
+  pages.set(id,page(row));
+  const result=env.lookup_(b,false,email);
+  assert.equal(result.resolution,"ASIN");
+  assert.equal(env.bridgeCatalog_(result).media,id);
+  assert.equal(env.bridgeCatalog_(result).availability,"available");
+  assert.deepEqual(calls,[kids+"/search/title?isbn="+asin+"&sortBy=newlyadded",kids+"/media/"+id]);
+  assert(!calls.some(url=>url.includes("private")));
+  calls.length=0;
+  pages.set(id,page({...row,isAvailable:false}));
+  assert.equal(env.bridgeCatalog_(env.lookup_(b,false,email)).availability,"waitlist");
+  assert.deepEqual(calls,[kids+"/media/"+id]);
+});
+
+test("ISBN resolves the exact non-Kindle Bears edition; no delivery permission",()=>{
+  const {env,pages,calls}=catalog();
+  const isbn="9780375983245",id="525299";
+  const b={title:"Bears in the Night (Bright & Early Books)",author:"Stan Berenstain"};
+  const row={...record(id),title:"Bears in the Night",firstCreatorName:b.author,formats:[{id:"ebook-epub-adobe"},{id:"ebook-overdrive"}]};
+  pages.set(isbn,identifierResults(isbn,row));
+  pages.set(id,page(row));
+  const r=env.lookup_(b,false,"<p>ISBN: "+isbn+"</p>");
+  assert.equal(r.resolution,"ISBN");
+  assert.equal(env.bridgeCatalog_(r).availability,"incompatible");
+  assert.equal(env.bridgeCatalog_(r).media,id);
+  assert.deepEqual(calls,[kids+"/search/title?isbn="+isbn+"&sortBy=newlyadded",kids+"/media/"+id]);
+  assert.equal(env.requestIdentifiers_("ISBN: 9780375983246").isbn,"");
+});
+
+test("With no identifier, validate the actual series before trimming a collection suffix",()=>{
+  const {env,pages,calls}=catalog();
+  const b={title:"Bears in the Night (Bright & Early Books)",author:"Stan Berenstain"};
+  const row={...record("525299"),title:"Bears in the Night",firstCreatorName:b.author,formats:[{id:"ebook-epub-adobe"}]};
+  const detail=page(row)+'<a aria-label="Search for all titles in the Bright &amp; Early Books: Berenstain Bears series">Bright &amp; Early Books: Berenstain Bears</a>';
+  pages.set("search",page(row));pages.set("525299",detail);
+  const r=env.lookup_(b);
+  assert.equal(env.bridgeCatalog_(r).media,"525299");
+  assert.equal(env.bridgeCatalog_(r).availability,"incompatible");
+  assert(!calls[0].includes("Bright"));
+  pages.set("525299",page(row)+'<a aria-label="Search for all titles in the Different Books series">Different Books</a>');
+  assert.equal(env.lookup_(b).url,undefined);
+});
+
+test("Reject conflicting identifiers, non-matching metadata, and explicit identifier misses",()=>{
+  const {env,pages}=catalog();
+  const asin="B01D1RUMVU",b={title:"The Firefly Code",author:"Megan Frazer Blakemore",asin};
+  const row={...record("2640556"),title:b.title,firstCreatorName:b.author};
+  pages.set(asin,identifierResults(asin,row));
+  pages.set("2640556",page({...row,firstCreatorName:"Someone Else"}));
+  assert.equal(env.lookup_(b).url,undefined);
+  pages.set(asin,"<h1>We couldn't find any matches for "+asin+".</h1>");
+  pages.set("2640556",page(row));pages.set("search",page(row));
+  assert.equal(env.lookup_(b).url,undefined);
+  assert.equal(env.requestIdentifiers_('<a href="https://amazon.com/dp/'+asin+'">A</a><a href="https://amazon.com/dp/B012345678">B</a>').ambiguous,true);
+  assert.equal(env.requestAsin_('<a href="https://amazon.com.evil.org/dp/'+asin+'">A</a>'),"");
+});
+
+test("Recover identifier for an existing row by its original message hash",()=>{
+  const {env,pages,props}=catalog();
+  const asin="B01D1RUMVU",id="2640556";
+  const b={title:"The Firefly Code",author:"Megan Frazer Blakemore",source:"bb_right",id:"row",revision:2,stage:"pending",availability:"unknown"};
+  const row={...record(id),title:b.title,firstCreatorName:b.author};
+  pages.set(asin,identifierResults(asin,row));pages.set(id,page(row));
+  env.Utilities={DigestAlgorithm:{SHA_256:"sha"},computeDigest:(_,v)=>v,base64EncodeWebSafe:v=>v};
+  const email=(id,code)=>({getId:()=>id,getFrom:()=>"requests@amazon.com",getBody:()=>'<a href="https://amazon.com/dp/'+code+'">Book</a>'});
+  env.GmailApp={search:()=>[{getMessages:()=>[email("wrong","B012345678"),email("right",asin)]}]};
+  const updates=[];
+  env.bridgeApi_=(method,body)=>method==="get"?[b]:(updates.push(body),{ok:true});
+  env.retryUnmatchedBooks();
+  assert.equal(updates.length,1);
+  assert.equal(updates[0].media,id);
+  assert.equal(JSON.parse(props.get("bookIdentifiers:bb_right")).asin,asin);
+  assert.equal(props.has("bookIdentifiers:bb_wrong"),false);
+  assert(!("stage" in updates[0]));
 });

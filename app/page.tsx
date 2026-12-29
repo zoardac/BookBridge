@@ -53,7 +53,7 @@ const labels = {
   missing: "No exact match",
   waitlist: "Waitlist",
   unknown: "Check library",
-  incompatible: "Kindle unconfirmed",
+  incompatible: "Not Kindle compatible",
 };
 const stages = {
   pending: "Pending",

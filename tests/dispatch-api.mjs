@@ -178,3 +178,15 @@ test("Retry updates only unresolved, unqueued requests without issuing approval"
     assert.equal(row.media, "123");
   }
 });
+
+test("Identifier retry stores incompatible media ID without creating a delivery", async()=>{
+  authenticated=true;
+  row={...original,media:null,availability:"unknown"};
+  const res=await sync.PATCH(new Request("https://example.org/api/sync?unmatched=1",{method:"PATCH",body:JSON.stringify({id:row.id,revision:0,availability:"incompatible",media:"525299",cover:null})}));
+  assert.equal((await res.json()).ok,true);
+  assert.equal(row.media,"525299");
+  assert.equal(row.availability,"incompatible");
+  assert.equal(row.auto_ticket,null);
+  assert.equal(row.stage,"pending");
+  assert.notEqual((await patch({intent:"auto"})).status,200);
+});
