@@ -514,7 +514,6 @@ export default function Home() {
         </div>
       </header>
       <main className="wrap">
-        {!demo && <div data-bb-receiver="" />}
         <section className="hero">
           <div>
             <div className="eyebrow">
@@ -525,6 +524,7 @@ export default function Home() {
               {tab === 3 ? money(savings(family)) + " in books" : nav[tab]}
             </h1>
             <p>{subtitles[tab]}</p>
+            {!demo && <div data-bb-receiver="" />}
           </div>
           <img src="/shelf.svg" alt="" />
         </section>
