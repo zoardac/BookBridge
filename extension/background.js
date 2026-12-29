@@ -2,6 +2,7 @@ const store = browser.storage.session,
   tabs = browser.tabs;
 const app = "https://bookbridge-gilt.vercel.app",
   parents = "https://parents.amazon.com/settings/add-content";
+const loansURL = "https://reads.overdrive.com/account/loans";
 const read = async () => (await store.get("job")).job;
 const save = (j) => store.set({ job: j });
 const tell = (j, text, running = true) =>
@@ -62,10 +63,17 @@ async function handle(m, s) {
         (b.stage !== "borrowed" && !/^\d{1,16}$/.test(b.media))
       )
         return "Invalid request";
+      if (
+        m.resume &&
+        (!["approved", "borrowed"].includes(b.stage) ||
+          !/^\d{1,16}$/.test(b.media))
+      )
+        return "Cannot identify this loan.";
       j = { b, home: id, until: Date.now() + 180000, run: crypto.randomUUID() };
       await save(j);
       browser.alarms.create("deadline", { when: j.until });
-      if (b.stage === "borrowed")
+      if (m.resume) await launchTab(j, "loans", loansURL);
+      else if (b.stage === "borrowed")
         await launchTab(j, "kids", parents + "?isChildSelected=false");
       else {
         if (b.stage !== "approved") await record(j, "approve");
@@ -81,21 +89,41 @@ async function handle(m, s) {
     if (!j) return;
     const phase = j.phase;
     const allowed = {
+      loans:
+        url.origin === "https://reads.overdrive.com" &&
+        /^\/(?:reads-hendersonville\/(?:kids\/|content\/)?|library\/kids\/)?account\/loans\/?$/.test(
+          url.pathname,
+        ),
       reads:
         url.origin === "https://reads.overdrive.com" &&
-        ["/media/", "/reads-hendersonville/content/media/"].some(
-          (p) => url.pathname === p + j.b.media,
-        ),
+        [
+          "/media/",
+          "/reads-hendersonville/content/media/",
+          "/reads-hendersonville/kids/media/",
+          "/library/kids/media/",
+        ].some((p) => url.pathname === p + j.b.media),
       redeem: path === "https://www.amazon.com/kindle-dbs/redeem",
       success: path === "https://www.amazon.com/kindle-dbs/thankYouPage",
       kids: path === parents,
       verify: path === parents,
     };
-    if (m.op === "claim") {
+    if (m.op === "claim" || m.op === "attach") {
+      // Without an opener, require a trusted click in the new tab before binding.
+      const detached =
+        phase === "redeem" &&
+        allowed.redeem &&
+        !j.claimed &&
+        id !== j.tab &&
+        s.tab.openerTabId == null;
+      if (m.op === "attach" && (!detached || m.run !== j.run || !s.tab.active))
+        return;
+      if (detached && m.op === "claim") return { attach: true, run: j.run };
       if (
         j.claimed ||
         !allowed[phase] ||
-        (id !== j.tab && !(phase === "redeem" && s.tab.openerTabId === j.tab))
+        (!detached &&
+          id !== j.tab &&
+          !(phase === "redeem" && s.tab.openerTabId === j.tab))
       )
         return;
       j.tab = id;
@@ -121,6 +149,25 @@ async function handle(m, s) {
     )
       return;
     if (m.op === "check") return true;
+    if (phase === "reads" && m.op === "existing") {
+      j.phase = "loans";
+      j.claimed = false;
+      await save(j);
+      await tell(j, "Already borrowed. Checking your Loans page.");
+      await tabs.update(id, { url: loansURL });
+      return true;
+    }
+    if (phase === "loans" && m.op === "advance") {
+      if (m.due && !/^\d{4}-\d{2}-\d{2}$/.test(m.due)) return false;
+      j.resuming = true;
+      j.due = m.due || null;
+      if (j.due && j.b.stage !== "borrowed") await record(j, "loan");
+      j.phase = "redeem";
+      j.claimed = false;
+      await save(j);
+      await tell(j, "Existing loan found. Waiting for Kindle.");
+      return true;
+    }
     if (m.op === "fail") {
       await end(
         j,
@@ -136,14 +183,30 @@ async function handle(m, s) {
       await tabs.reload(id, { bypassCache: true });
       return true;
     }
-    if (m.op !== "advance") return;
-    if (phase === "reads") {
+    if (
+      m.op === "loan" &&
+      phase === "reads" &&
+      !j.due &&
+      /^\d{4}-\d{2}-\d{2}$/.test(m.due)
+    ) {
       j.due = m.due;
       await record(j, "loan");
       await tell(j, "Borrowed until " + j.due + ". Waiting for Kindle.");
+      await save(j);
+      return true;
+    }
+    if (m.op !== "advance") return;
+    if (phase === "reads") {
+      if (!j.due || m.due !== j.due) return false;
       j.phase = "redeem";
-    } else if (phase === "redeem") j.phase = "success";
-    else if (phase === "success") {
+    } else if (phase === "redeem") {
+      if (j.resuming && !j.due) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(m.due)) return false;
+        j.due = m.due;
+        if (j.b.stage !== "borrowed") await record(j, "loan");
+      }
+      j.phase = "success";
+    } else if (phase === "success") {
       await tell(j, "Kindle loan redeemed. Checking Amazon Kids.");
       j.claimed = false;
       await launchTab(j, "kids", parents + "?isChildSelected=false");

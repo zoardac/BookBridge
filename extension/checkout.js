@@ -1,5 +1,34 @@
 (async () => {
-  const j = await browser.runtime.sendMessage({ op: "claim" });
+  let j = await browser.runtime.sendMessage({ op: "claim" });
+  if (j?.attach) {
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.textContent = "Continue BookBridge in this tab";
+    trigger.style.cssText =
+      "position:fixed;bottom:18px;left:18px;z-index:2147483647;background:#10594e;color:white;padding:15px;border-radius:10px;cursor:pointer";
+    document.body.append(trigger);
+    const run = j.run;
+    j = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 180000);
+      trigger.onclick = async (e) => {
+        if (!e.isTrusted || trigger.disabled) return;
+        trigger.disabled = true;
+        clearTimeout(timer);
+        resolve(
+          await browser.runtime
+            .sendMessage({ op: "attach", run })
+            .catch(() => null),
+        );
+      };
+    });
+    trigger.remove();
+    if (!j) {
+      trigger.textContent = "Session ended. Use Resume from Loans.";
+      trigger.disabled = true;
+      document.body.append(trigger);
+      return;
+    }
+  }
   if (!j) return;
   const send = (op, extra = {}) =>
     browser.runtime.sendMessage({ op, run: j.run, phase: j.phase, ...extra });
@@ -67,7 +96,7 @@
     must(ready(e) && verify());
     if (
       advance &&
-      j.phase === "reads" &&
+      ["reads", "loans"].includes(j.phase) &&
       e.tagName === "A" &&
       e.target === "_blank"
     )
@@ -88,13 +117,98 @@
       return;
     return d.toISOString().slice(0, 10);
   }
+  function kindleButtons(root) {
+    return all("a,button,[role=button],input[type=submit]", root).filter(
+      (el) => {
+        if (!ready(el)) return false;
+        const label = text(el);
+        if (
+          label === "read with kindle" ||
+          label === "read now with kindle" ||
+          label === "read now withkindle"
+        )
+          return true;
+        if (!["read with", "read now with"].includes(label)) return false;
+        const accessible = clean(el.getAttribute("aria-label") || el.title);
+        if (accessible === "read now with kindle") return true;
+        return [el, ...el.querySelectorAll("img,svg,span,i,[role=img]")].some(
+          (icon) =>
+            [
+              icon.getAttribute("alt"),
+              icon.getAttribute("aria-label"),
+              icon.getAttribute("title"),
+              icon.querySelector("title")?.textContent,
+            ].some((v) => clean(v) === "kindle") ||
+            /(^|[^a-z])kindle([^a-z]|$)/i.test(
+              icon.getAttribute("class") || "",
+            ),
+        );
+      },
+    );
+  }
+  const existing = () =>
+    text(document.body).includes("this title is already in your account");
+  async function loans() {
+    // Only an exact title link for this edition, in an isolated loan card.
+    function find() {
+      const links = all("a[href]").filter(
+        (a) =>
+          a.origin === location.origin && /\/media\/\d+\/?$/.test(a.pathname),
+      );
+      const link = one(
+        links.filter(
+          (a) =>
+            a.pathname.replace(/\/$/, "").endsWith("/media/" + j.media) &&
+            text(a) === title,
+        ),
+      );
+      if (!link) return;
+      const card = ancestor(link, (p) => {
+        if (
+          links.some(
+            (x) =>
+              p.contains(x) &&
+              x.pathname.replace(/\/$/, "") !==
+                link.pathname.replace(/\/$/, ""),
+          )
+        )
+          return false;
+        if (!exact(author, p).length && !exact("by " + author, p).length)
+          return false;
+        if (
+          all("[data-media-id]", p).some(
+            (x) => x.dataset.mediaId !== String(j.media),
+          )
+        )
+          return false;
+        return !!one(kindleButtons(p));
+      });
+      if (!card) return;
+      const target = one(kindleButtons(card));
+      const raw = text(card).match(
+        /(?:due(?: date)?|expires?|loan ends|checked out (?:to you )?until)[: ]+(?:on )?([a-z]+ \d{1,2}, \d{4})/i,
+      )?.[1];
+      const date = raw ? must(due("loan expires: " + raw)) : null;
+      return { target, date };
+    }
+    const { target, date } = await wait(find);
+    await click(
+      target,
+      () => {
+        const current = find();
+        return current?.target === target && current.date === date;
+      },
+      true,
+      { due: date },
+    );
+  }
   async function reads() {
     const matches = () =>
       text(one(all("h1.TitleDetailsHeading-title"))) === title &&
       all(".TitleDetailsHeading-creatorLink").some((e) => text(e) === author) &&
-      all(".TitleDetails-formatHeading").some(
-        (e) => text(e) === "kindle book",
-      ) &&
+      all(
+        ".TitleDetails-formatHeading, #TitleDetailsSidebar-formatsHeader + ul li",
+      ).some((e) => text(e) === "kindle book") &&
       location.pathname.endsWith("/media/" + j.media);
     const borrow = () =>
       one(
@@ -102,10 +216,9 @@
           '.js-borrow[data-type="ebook"][data-media-id="' + j.media + '"]',
         ).filter((e) => text(e) === "borrow"),
       );
-    await click(
-      await wait(() => matches() && borrow()),
-      () => matches() && !!borrow(),
-    );
+    const first = await wait(() => existing() || (matches() && borrow()));
+    if (existing()) return send("existing");
+    await click(first, () => !existing() && matches() && borrow() === first);
     const modal = () =>
       one(
         all("[role=dialog],.reveal-modal,.modal,dialog").filter(
@@ -116,7 +229,8 @@
         btn("cancel"),
         (e) => text(e).includes("borrow for") && btn("borrow", e),
       );
-    const dialog = await wait(modal);
+    const dialog = await wait(() => existing() || modal());
+    if (existing()) return send("existing");
     const valid = () =>
       matches() &&
       modal() === dialog &&
@@ -146,147 +260,374 @@
       confirm,
       () => valid() && chosen() && btn("borrow", dialog) === confirm,
     );
-    const kindle = await wait(() => btn("read now with kindle"));
-    const message = () =>
-      ancestor(
-        kindle,
-        (p) =>
-          text(p).includes(title + " is checked out to you until") &&
-          due(text(p)),
-      );
-    const date = due(text(must(message())));
-    await click(
-      kindle,
-      () =>
-        !!message() &&
-        due(text(message())) === date &&
-        text(kindle) === "read now with kindle",
-      true,
-      { due: date },
-    );
-  }
-  async function redeem() {
-    const valid = () => {
-      const body = text(document.body);
-      return (
-        all("h1,h2,#productTitle,#ebooksProductTitle").some((e) =>
-          [
-            title,
-            title + " kindle version",
-            title + " kindle edition",
-          ].includes(text(e)),
-        ) &&
-        body.includes("by " + author + " (author)") &&
-        body.includes("about library lending") &&
-        due(body) === j.due &&
-        !body.includes("already in your kindle library")
+    // Confirm the loan independently of the rendering of the Kindle logo.
+    const confirmation = () => {
+      const phrase = title + " is checked out to you until";
+      const candidates = all(
+        "section,article,div,p,dialog,[role=dialog]",
+      ).filter((p) => {
+        const content = text(p);
+        return (
+          (content.startsWith(phrase) || content.includes(" " + phrase)) &&
+          due(content)
+        );
+      });
+      return one(
+        candidates.filter(
+          (p) => !candidates.some((child) => child !== p && p.contains(child)),
+        ),
       );
     };
-    const target = await wait(() => valid() && btn("get library book"));
+    const result = await wait(() => existing() || confirmation());
+    if (existing()) return send("existing");
+    const date = due(text(result));
+    must(await send("loan", { due: date }));
+    const findKindle = () => {
+      const message = confirmation();
+      if (!message || due(text(message)) !== date) return;
+      const matches = kindleButtons(document);
+      const target = one(matches);
+      if (!target) return;
+      const group = message.contains(target)
+        ? message
+        : ancestor(message, (p) => p.contains(target));
+      if (group && location.pathname.endsWith("/media/" + j.media))
+        return target;
+    };
+    const hint = document.createElement("aside");
+    hint.style.cssText =
+      "position:fixed;bottom:10px;left:10px;padding:14px;background:#163d36;color:white;z-index:2147483647;pointer-events:none";
+    hint.textContent =
+      "BookBridge saved your loan. Looking for the Kindle button…";
+    document.body.append(hint);
+    try {
+      const kindle = await wait(findKindle);
+      await click(kindle, () => findKindle() === kindle, true, { due: date });
+      hint.textContent =
+        "If Amazon hasn’t opened, click Read now with Kindle once. Your loan is saved.";
+    } catch {
+      hint.remove();
+      throw Error("Kindle handoff incomplete");
+    }
+  }
+  let reason = "";
+  function libraryAction() {
+    const label = "get library book";
+    const controls =
+      "button,a[href],input[type=submit],input[type=button],input[type=image],[role=button]";
+    const actions = new Set();
+    const check = (el, wrapper) => {
+      if (!ready(el)) return;
+      const labels = [
+        el.innerText,
+        el.getAttribute("aria-label"),
+        el.getAttribute("alt"),
+        el.value,
+        el.title,
+      ]
+        .map(clean)
+        .filter(Boolean);
+      if (
+        labels.some((l) =>
+          /\b(buy|purchase|order|rent|subscribe|cart|pay|1-click)\b|[$€£]/.test(
+            l,
+          ),
+        )
+      )
+        return;
+      if (!wrapper && !labels.includes(label)) return;
+      if (wrapper && labels.some((l) => l !== label && l !== "submit")) return;
+      if (
+        el.tagName === "A" &&
+        el.hasAttribute("href") &&
+        el.origin !== location.origin
+      )
+        return;
+      if (
+        el.form &&
+        (el.hasAttribute("formaction")
+          ? new URL(el.formAction, location.href)
+          : new URL(el.form.action, location.href)
+        ).origin !== location.origin
+      )
+        return;
+      actions.add(el);
+    };
+    for (const el of all(controls)) check(el, false);
+    // Amazon can put the visible label beside a transparent submit input.
+    for (const box of all(".a-button,.a-button-inner")) {
+      if (text(box) !== label) continue;
+      const inner = all(controls, box);
+      if (inner.length === 1) check(inner[0], true);
+    }
+    const unique = [...actions].filter(
+      (el) => ![...actions].some((other) => other !== el && el.contains(other)),
+    );
+    reason =
+      unique.length > 1
+        ? "Multiple library buttons"
+        : "Library button not verified";
+    return one(unique);
+  }
+  async function redeem() {
+    function inspect() {
+      const body = text(document.body);
+      reason = "Already in Kindle library";
+      if (body.includes("already in your kindle library")) return;
+      reason = "Missing library lending notice";
+      if (!body.includes("about library lending")) return;
+      reason = "Title mismatch";
+      const titles = [
+        title,
+        title + " kindle version",
+        title + " kindle edition",
+        title + "kindle version",
+        title + "kindle edition",
+      ];
+      const primary = all("h1,#productTitle,#ebooksProductTitle");
+      if (primary.length && !primary.some((e) => titles.includes(text(e))))
+        return;
+      if (
+        !all(
+          "h1,h2,#productTitle,#ebooksProductTitle,#title,.a-size-extra-large,.a-size-large,.a-text-bold,[role=heading]",
+        ).some((e) => titles.includes(text(e))) &&
+        !body
+          .split("about library lending")[0]
+          .includes(title + " kindle version")
+      )
+        return;
+      reason = "Author mismatch";
+      const byline = body.replace(/\s*\(author\)/g, " (author)");
+      if (
+        !byline.includes("by " + author + " (author)") &&
+        !byline.includes("by" + author + " (author)")
+      )
+        return;
+      reason = "Loan expiration missing or different";
+      const expiry = due(body);
+      if (!expiry || (j.due && expiry !== j.due)) return;
+      const target = libraryAction();
+      if (!target) return;
+      reason = "BookBridge could not confirm the handoff";
+      return { target, expiry };
+    }
+    const { target, expiry } = await wait(inspect);
     await click(
       target,
-      () => valid() && target === btn("get library book"),
+      () => {
+        const current = inspect();
+        return current?.target === target && current.expiry === expiry;
+      },
       true,
+      j.due ? {} : { due: expiry },
     );
   }
-  const drawer = () =>
-    ancestor(
-      one(exact("manage access")),
-      (p) => btn("done", p) && btn("cancel", p),
+  // Use the visible book text, never the position or the profile count.
+  const kidsText = (e) =>
+    clean(e.innerText || e.textContent).replace(/[\u200b-\u200f\ufeff]/g, "");
+  function leaves(label, root = document) {
+    const list = all(
+      "div,p,span,li,h1,h2,h3,h4,h5,h6,small,b,strong,a,button,label,section,article,[role=heading]",
+      root,
+    ).filter((e) => kidsText(e) === label);
+    return list.filter((e) => !list.some((x) => x !== e && e.contains(x)));
+  }
+  function action(label, p) {
+    const matches = all(
+      "button,[role=button],input[type=button],input[type=submit]",
+      p,
+    ).filter((e) => text(e) === label);
+    if (matches.length) return one(matches);
+    return one(
+      leaves(label, p).filter((e) => getComputedStyle(e).cursor === "pointer"),
     );
-  function row() {
-    const authors = [
-      ...exact("book by " + reverse),
-      ...exact("book by " + author),
+  }
+  function drawer() {
+    const heading = one(leaves("manage access"));
+    return ancestor(heading, (p) => action("done", p) && action("cancel", p));
+  }
+  // The Amazon book card paints its metadata inside an aria-hidden flex child.
+  // Only read rendered text here. Click targets still require normal visibility.
+  function bookLabels(p, label) {
+    const nodes = Array.from(
+      p.querySelectorAll("p,span,div,h1,h2,h3,h4,h5,h6,small,b,strong,label"),
+    ).filter(
+      (e) =>
+        e.getClientRects().length &&
+        !e.closest("[hidden],[inert]") &&
+        getComputedStyle(e).visibility === "visible" &&
+        kidsText(e) === label,
+    );
+    return nodes.filter((e) => !nodes.some((n) => n !== e && e.contains(n)));
+  }
+  function identifies(p) {
+    const bylines = [
+      ...bookLabels(p, "book by " + reverse),
+      ...bookLabels(p, "book by " + author),
     ];
-    const rows = authors.map((a) =>
-      ancestor(
-        a,
-        (p) =>
-          exact(title, p).length === 1 &&
-          all("div,span,p", p).filter(
-            (e) =>
-              text(e).startsWith("book by ") &&
-              !Array.from(e.children).some((c) =>
-                text(c).startsWith("book by "),
-              ),
-          ).length === 1,
-      ),
+    const content = kidsText(p);
+    return (
+      bookLabels(p, title).length === 1 &&
+      bylines.length === 1 &&
+      (content.match(/book by /g) || []).length === 1
     );
-    return one(rows.filter(Boolean));
   }
-  const switches = (p) =>
-    all("[role=switch],input[type=checkbox],[role=checkbox]", p);
+  function row() {
+    const selector = ".content-card-container .content-card-clickable";
+    if (document.querySelector(selector)) {
+      const cards = all(selector).filter(
+        (card) =>
+          !card.closest("a[href],[disabled],[aria-disabled=true]") &&
+          identifies(card),
+      );
+      reason =
+        cards.length > 1
+          ? "Multiple matching Amazon cards."
+          : "Amazon card title and author could not be verified.";
+      return one(cards);
+    }
+    const titles = leaves(title);
+    const rows = [];
+    for (const label of titles) {
+      const block = ancestor(label, (p) => identifies(p));
+      if (!block) continue;
+      // The title and byline often share a non-clickable text wrapper.
+      const hit = label.closest(
+        'button,[role=button],a,[onclick],[tabindex="0"]',
+      );
+      const target =
+        hit && (block.contains(hit) || hit === block || identifies(hit))
+          ? hit
+          : label;
+      if (target.closest("a[href], [aria-disabled=true], [disabled]")) continue;
+      rows.push(target);
+    }
+    reason =
+      rows.length > 1
+        ? "More than one matching book."
+        : "Could not match the title and author.";
+    return one(rows);
+  }
+  const switchSelector =
+    "input[type=checkbox],[role=switch],[role=checkbox],button[aria-pressed],[role=button][aria-pressed]";
+  function switches(root) {
+    const items = all(switchSelector, root);
+    return items.filter((x) => !items.some((y) => x !== y && x.contains(y)));
+  }
   function access() {
+    reason =
+      "Waiting for Manage access. If it stays closed, click the book title once.";
     const p = drawer();
-    if (
-      !p ||
-      exact(title, p).length !== 1 ||
-      !(
-        exact("book by " + reverse, p).length ||
-        exact("book by " + author, p).length
-      )
-    )
-      return;
+    if (!p) return;
+    reason = "The book in Manage access could not be verified.";
+    if (!identifies(p)) return;
+    reason = "Could not verify both profile switches. Leave the panel open.";
     const items = switches(p);
     if (items.length !== 2) return;
     const state = {};
     for (const name of ["orri", "solvei"]) {
-      const label = one(exact(name, p));
-      if (!label) return;
-      const group = ancestor(
-        label,
-        (g) =>
-          p.contains(g) &&
-          switches(g).length === 1 &&
-          !exact(name === "orri" ? "solvei" : "orri", g).length,
+      const other = name === "orri" ? "solvei" : "orri";
+      const label = one(leaves(name, p));
+      const group =
+        label &&
+        ancestor(
+          label,
+          (g) =>
+            p.contains(g) &&
+            switches(g).length === 1 &&
+            !leaves(other, g).length,
+        );
+      const named = one(
+        items.filter((x) => clean(x.getAttribute("aria-label")) === name),
       );
-      if (!group) return;
-      const el = switches(group)[0];
-      const checked = el.matches("input")
-        ? String(el.checked)
-        : el.getAttribute("aria-checked");
-      if (!["true", "false"].includes(checked)) return;
-      state[name] = { el, on: checked === "true" };
+      const el = group ? switches(group)[0] : named;
+      if (
+        !el ||
+        !items.includes(el) ||
+        (named && named !== el) ||
+        clean(el.getAttribute("aria-label")).includes(other)
+      )
+        return;
+      const values = [
+        el.getAttribute("aria-checked"),
+        el.getAttribute("aria-pressed"),
+      ].filter((v) => v !== null);
+      if (el.matches("input")) {
+        if (el.indeterminate) return;
+        values.push(String(el.checked));
+      }
+      if (new Set(values).size !== 1 || !["true", "false"].includes(values[0]))
+        return;
+      state[name] = { el, on: values[0] === "true" };
     }
     if (state.orri.el === state.solvei.el) return;
     return state;
   }
   async function kids() {
     must(j.child === "Orri");
-    async function inspect() {
-      const target = await wait(() => !drawer() && row());
-      await click(target, () => !drawer() && row() === target);
-      return wait(access);
-    }
-    const initial = await inspect(),
-      other = initial.solvei.on;
-    const valid = (on) => {
-      const a = access();
-      return a?.orri.on === on && a.solvei.on === other;
-    };
-    if (j.phase === "verify") must(initial.orri.on && other === j.other);
-    if (!initial.orri.on) {
+    const hint = document.createElement("aside");
+    hint.style.cssText =
+      "position:fixed;bottom:14px;left:14px;max-width:85%;border-radius:10px;padding:14px;background:#163d36;color:white;z-index:2147483647;pointer-events:none";
+    hint.textContent = "BookBridge is checking Amazon Kids…";
+    document.body.append(hint);
+    try {
+      const target = await wait(() => (drawer() ? true : row()));
+      if (target !== true) {
+        target.scrollIntoView({ block: "nearest" });
+        await click(target, () => !drawer() && row() === target);
+        hint.textContent =
+          "If Manage access stays closed, click the title once. BookBridge will check the switches.";
+      }
+      const initial = await wait(access),
+        other = initial.solvei.on;
+      const valid = (on) => {
+        const a = access();
+        if (!a) return false;
+        reason =
+          "The profile settings changed unexpectedly. Check both switches before saving.";
+        must(a.solvei.on === other);
+        return a.orri.on === on;
+      };
+      if (j.phase === "verify") {
+        reason =
+          "Amazon did not confirm sharing after reload. Check both profiles.";
+        must(initial.orri.on && other === j.other);
+      }
+      if (!initial.orri.on) {
+        hint.textContent = "Enabling access for Orri…";
+        await click(
+          initial.orri.el,
+          () => valid(false) && access().orri.el === initial.orri.el,
+        );
+        await wait(() => valid(true));
+        await sleep(450);
+        const done = action("done", drawer());
+        await click(
+          done,
+          () => valid(true) && action("done", drawer()) === done,
+        );
+        reason = "Amazon did not close Manage access after saving.";
+        await wait(() => !drawer());
+        hint.textContent = "Checking saved access…";
+        await sleep(1000);
+        await send("reload", { other });
+        return;
+      }
+      must(valid(true));
+      const cancel = action("cancel", drawer());
       await click(
-        initial.orri.el,
-        () => valid(false) && access().orri.el === initial.orri.el,
+        cancel,
+        () => valid(true) && action("cancel", drawer()) === cancel,
       );
-      await wait(() => valid(true));
-      await sleep(450);
-      const done = btn("done", drawer());
-      await click(done, () => valid(true) && btn("done", drawer()) === done);
       await wait(() => !drawer());
-      await sleep(1000);
-      await send("reload", { other });
-      return;
+      await send("advance");
+    } finally {
+      hint.remove();
     }
-    must(valid(true));
-    await click(btn("cancel", drawer()), () => valid(true));
-    await wait(() => !drawer());
-    await send("advance");
   }
   try {
     if (j.phase === "reads") await reads();
+    else if (j.phase === "loans") await loans();
     else if (j.phase === "redeem") await redeem();
     else if (j.phase === "success") {
       await wait(() =>
@@ -299,8 +640,15 @@
   } catch {
     await send("fail");
     const notice = document.createElement("div");
-    notice.textContent =
-      "BookBridge stopped here. Check your loan and sharing settings before continuing manually.";
+    notice.textContent = ["redeem", "kids", "verify"].includes(j.phase)
+      ? "BookBridge paused. " +
+        (reason || "Could not verify Amazon settings.").replace(/\.?$/, ".")
+      : j.phase === "loans"
+        ? "BookBridge could not verify a unique Kindle button for this loan. No new loan was requested. Check the title and author."
+        : j.phase === "reads" &&
+            text(document.body).includes(title + " is checked out to you until")
+          ? "Already borrowed. Click Read now with Kindle once to continue. Check BookBridge for the loan."
+          : "BookBridge stopped here. Check your loan and sharing settings before continuing manually.";
     notice.style.cssText =
       "position:fixed;bottom:10px;left:10px;max-width:80%;padding:15px;background:#163d36;color:white;z-index:2147483647";
     document.body.append(notice);

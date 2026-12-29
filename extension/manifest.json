@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "BookBridge for Firefox",
-  "version": "0.1.0",
+  "version": "0.1.6",
   "description": "Borrow a reviewed Tennessee READS Kindle loan and share it with Orri.",
   "browser_specific_settings": {
     "gecko": {
@@ -25,7 +25,11 @@
     },
     {
       "matches": [
+        "https://reads.overdrive.com/account/loans*",
+        "https://reads.overdrive.com/*/account/loans*",
         "https://reads.overdrive.com/media/*",
+        "https://reads.overdrive.com/reads-hendersonville/kids/media/*",
+        "https://reads.overdrive.com/library/kids/media/*",
         "https://reads.overdrive.com/*/content/media/*",
         "https://www.amazon.com/kindle-dbs/redeem*",
         "https://www.amazon.com/kindle-dbs/thankYouPage*",

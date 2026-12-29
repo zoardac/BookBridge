@@ -58,7 +58,7 @@
       button.textContent = share ? "Share with Orri" : "Approve & Deliver";
       button.style.cssText =
         "width:100%;background:#10594e;color:white;padding:12px;border-radius:10px;font-weight:bold;cursor:pointer;margin:8px 0";
-      button.onclick = async (e) => {
+      const start = async (e, resume = false) => {
         if (!e.isTrusted || slot.dataset.busy === "true" || !slot.isConnected)
           return;
         const b = JSON.parse(slot.dataset.delivery);
@@ -66,7 +66,7 @@
         button.disabled = true;
         status(b.title + " · Starting…", true);
         try {
-          const result = await send({ op: "start", b });
+          const result = await send({ op: "start", b, resume });
           if (result) status(result, true);
         } catch {
           status(
@@ -77,6 +77,7 @@
           button.disabled = false;
         }
       };
+      button.onclick = (e) => start(e);
       const hint = document.createElement("p");
       hint.style.cssText =
         "font:14px/1.45 system-ui;color:#40534e;margin:0 0 12px";
@@ -84,6 +85,19 @@
         ? "Checks Amazon Kids and enables this title for Orri."
         : "Starts a real 21-day library loan and shares it with Orri through Amazon Kids.";
       slot.replaceChildren(button, hint);
+      if (
+        ["approved", "borrowed"].includes(book.stage) &&
+        /^\d{1,16}$/.test(book.media)
+      ) {
+        const resume = button.cloneNode(false);
+        resume.textContent = "Resume from Loans";
+        resume.onclick = (e) => start(e, true);
+        const help = hint.cloneNode(false);
+        help.textContent =
+          "Continue an existing loan through Kindle and share with Orri. Skips Borrow.";
+        if (share) slot.replaceChildren(button, hint, resume, help);
+        else slot.replaceChildren(resume, help, button, hint);
+      }
     }
   }
   new MutationObserver(render).observe(document.body, {
